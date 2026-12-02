@@ -27,8 +27,8 @@ from fastapi.templating import Jinja2Templates
 from . import (api, approvals, arr, artwork, backends, compat_nextread,
                config, held, imports, jellyfin, listenarr, logs, media,
                notices, playlists, podcasts, queue_details, recommendations,
-               seasons, selfcheck, sessions, settings, setup, store, throttle,
-               wants)
+               research, seasons, selfcheck, sessions, settings, setup, store,
+               throttle, wants)
 from .books import audible as book_audible
 from .books import acquisition as book_acquisition
 from .books import follow as book_follow
@@ -53,6 +53,7 @@ async def lifespan(_: FastAPI):
     approvals.watch()
     book_follow.watch()
     notices.watch()
+    research.watch()
     book_acquisition.warm()
     yield
 

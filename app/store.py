@@ -349,6 +349,18 @@ CREATE TABLE IF NOT EXISTS request_troubles (
     told_at  REAL NOT NULL,
     PRIMARY KEY (user_key, medium, item_key, phase)
 );
+
+-- How many times a waiting film or series nothing usable was found for has
+-- been searched for again, and when last (app/research.py). Per thing, not per
+-- account: everybody waiting on one film is one search. Dropped once nobody is
+-- waiting on it.
+CREATE TABLE IF NOT EXISTS research (
+    medium      TEXT NOT NULL,
+    item_key    TEXT NOT NULL,
+    searches    INTEGER NOT NULL,
+    searched_at REAL NOT NULL,
+    PRIMARY KEY (medium, item_key)
+);
 """
 
 #: The audiobook engine's caches and its own user-scoped state. Separate from
@@ -1479,6 +1491,56 @@ def record_troubles_told(user_key: str,
             "(user_key, medium, item_key, phase, told_at) "
             "VALUES (?,?,?,?,?)",
             [(user_key, *entry, now) for entry in told])
+
+
+def waiting_to_search_again(media: tuple[str, ...]) -> list[sqlite3.Row]:
+    """Each film or series somebody asked for themselves and is still waiting on.
+
+    One row per thing, however many are waiting on it: `medium`, `item_key`,
+    `title`, the earliest `requested_at`, and the `searches` made since and
+    when the last was (`searched_at`), 0 and None before the first. A row of
+    an imported list does not count: a list of hundreds searched for every
+    week is not a handful.
+    """
+    if not media:
+        return []
+    marks = ",".join("?" * len(media))
+    with db() as conn:
+        return list(conn.execute(
+            "SELECT r.medium, r.item_key, MIN(r.title) AS title, "
+            "MIN(r.requested_at) AS requested_at, "
+            "COALESCE(s.searches, 0) AS searches, s.searched_at "
+            "FROM requests r LEFT JOIN research s "
+            "ON s.medium=r.medium AND s.item_key=r.item_key "
+            f"WHERE r.fulfilled_at IS NULL AND r.allowance != ? AND r.medium IN ({marks}) "
+            "GROUP BY r.medium, r.item_key ORDER BY MIN(r.requested_at)",
+            (IMPORT_POOL, *media)))
+
+
+def record_search_again(medium: str, item_key: str, now: float) -> None:
+    """Count one more search for a waiting film or series, made at `now`."""
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO research (medium, item_key, searches, searched_at) "
+            "VALUES (?,?,1,?) ON CONFLICT (medium, item_key) DO UPDATE SET "
+            "searches=searches+1, searched_at=excluded.searched_at",
+            (medium, item_key, now))
+
+
+def forget_searches_again() -> int:
+    """Forget the searches for what nobody is waiting on any more, as
+    `waiting_to_search_again` counts them. Returns how many.
+
+    Asked for again later, it is a new request, searched for on the schedule
+    from the start, even where an imported list still has it.
+    """
+    with db() as conn:
+        return conn.execute(
+            "DELETE FROM research WHERE NOT EXISTS ("
+            "SELECT 1 FROM requests WHERE requests.medium=research.medium "
+            "AND requests.item_key=research.item_key "
+            "AND requests.fulfilled_at IS NULL AND requests.allowance != ?)",
+            (IMPORT_POOL,)).rowcount
 
 
 def forget_settled_troubles() -> int:

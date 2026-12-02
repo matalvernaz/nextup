@@ -61,20 +61,41 @@ def enrich(rows: list[dict]) -> list[dict]:
     """Add each tool's word on the films and series still waiting, where it has one.
 
     From the snapshot in hand only. A cold or stale one starts a refresh
-    behind this read, and the rows go out as they are.
+    behind this read, and the rows go out as they are. Where nothing usable
+    has been found yet, it says too when the next search is (`research`).
     """
     asked = {row["medium"] for row in rows
              if row.get("state") in _WAITING and row.get("itemKey")
              and _backend(row.get("medium", "")) is not None}
     snapshots = {medium: _current(medium) for medium in asked}
-    out = []
+    found_for = []
     for row in rows:
         found = None
         if row.get("state") in _WAITING:
             found = snapshots.get(row.get("medium"), {}).get(row.get("itemKey"))
-        out.append({**row, "detail": found.sentence}
-                   if found is not None and found.sentence else row)
+        found_for.append(found)
+    searches = _next_searches([
+        row for row, found in zip(rows, found_for)
+        if found is not None and found.phase == phases.NOTHING_FOUND])
+    out = []
+    for row, found in zip(rows, found_for):
+        sentence = found.sentence if found is not None else ""
+        when = searches.get((row.get("medium"), row.get("itemKey")))
+        if when:
+            sentence = f"{sentence} {when}" if sentence else when
+        out.append({**row, "detail": sentence} if sentence else row)
     return out
+
+
+def _next_searches(rows: list[dict]) -> dict[tuple[str, str], str]:
+    """When each of these rows' films and series is next searched for, in words."""
+    if not rows:
+        return {}
+    # Imported here: `research` reads this module's snapshots for its pass.
+    from . import research
+    now = time.time()
+    return {key: research.next_search(due, now)
+            for key, due in research.schedule(rows).items()}
 
 
 def _current(medium: str) -> dict[str, phases.Assessment]:

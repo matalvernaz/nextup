@@ -489,6 +489,15 @@ REQUEST_ARRIVAL_TRIGGER_SECONDS = _int("REQUEST_ARRIVAL_TRIGGER_SECONDS", 60)
 # download stuck.
 REQUEST_STALLED_HOURS = _int("REQUEST_STALLED_HOURS", 6)
 
+# How often waiting films and series nothing usable has been found for are
+# looked at, to search again for any whose turn has come (`research`): a day
+# after they were asked for, then two days after that, four, and every week
+# from then. 0 never searches again, and leaves it to the tools' own feeds.
+RESEARCH_PASS_SECONDS = _int("RESEARCH_PASS_SECONDS", 3600)
+# The most searched for again in one pass, the longest waiting first. The rest
+# wait for the next pass, so a backlog reaches the indexers a few at a time.
+RESEARCH_PER_PASS = _int("RESEARCH_PER_PASS", 5)
+
 # How often asks waiting for a keyholder are checked against their asker's
 # allowance. One that fits goes through by itself, charged like any ask, so a
 # keyholder who never gets to it costs the asker a day at most.
