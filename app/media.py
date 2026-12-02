@@ -199,7 +199,7 @@ class _OwnedCache:
         self._value: jellyfin.Owned | None = None
         self._built_at = 0.0
 
-    def get(self, force: bool = False) -> jellyfin.Owned:
+    def get(self, force: bool = False, keep_previous: bool = True) -> jellyfin.Owned:
         with self._guard:
             fresh = (self._value is not None and not force and
                      time.monotonic() - self._built_at
@@ -214,10 +214,11 @@ class _OwnedCache:
         except jellyfin.JellyfinUnavailable:
             with self._guard:
                 previous = self._value
-            if previous is None:
+            if previous is None or not keep_previous:
                 # Nothing to fall back on, and answering "the library holds
                 # nothing" would be a lie with consequences: everything owned
-                # reads as askable. The caller is told the truth instead.
+                # reads as askable. Or a caller that must have a fresh index
+                # (`refresh_owned`). Either is told the truth instead.
                 raise
             # An hour-old index is a far better answer than an empty one, and
             # `_built_at` is deliberately not moved -- the next caller tries
@@ -241,6 +242,16 @@ _owned = _OwnedCache()
 
 def owned(force: bool = False) -> jellyfin.Owned:
     return _owned.get(force=force)
+
+
+def refresh_owned() -> jellyfin.Owned:
+    """The library index read again now, and kept for every reader after.
+
+    For a caller told that something new is in the library (`notices`). Never
+    the previous index in its place, which would say the new arrival is not
+    there: JellyfinUnavailable when Jellyfin cannot be asked.
+    """
+    return _owned.get(force=True, keep_previous=False)
 
 
 def episode_counts(provider_ids: set[str]) -> dict[str, int]:

@@ -4,7 +4,8 @@ An ask past the daily limit waits for a keyholder, and until now the only way
 to learn what became of it was to open the request list and look. Now a
 keyholder's yes or no, an ask going through by itself once the allowance had
 room, somebody else's ask settling one that waited, a new book asked for from a
-followed series, what they asked for reaching the library, and the audio
+followed series, what they asked for reaching the library, the download of it
+failing, being refused by the library or standing still, and the audio
 description they asked for being ready are each said to the person, on the
 phones where they use EchoFin.
 
@@ -22,7 +23,9 @@ import time
 
 import httpx
 
-from . import config, describarr, jellyfin, logs, store
+from . import (config, describarr, jellyfin, listenarr, logs, phases,
+               queue_details, store)
+from .books import acquisition
 
 log = logs.get("notices")
 
@@ -49,8 +52,26 @@ DESCRIPTION_READY = ("described", "already_described")
 #: was refused, or the work failed. Anything else is still to come.
 DESCRIPTION_GAVE_UP = ("no_match", "rejected", "error")
 
+#: What a trouble's notice is headed, by phase (`phases.TROUBLE`).
+TROUBLE_HEADINGS = {
+    phases.FAILED: "Download failed",
+    phases.IMPORT_BLOCKED: "Download needs a look",
+    phases.STALLED: "Download stuck",
+}
+#: While a library keeps changing, how often it is looked at anyway. A season,
+#: or a night's imports, lands as a change a minute for as long as it takes;
+#: this looks every few minutes while it goes on, and once more when it stops.
+TRIGGER_BUSY_SECONDS = 300
+
 _unavailable_until = 0.0
 _guard = threading.Lock()
+#: Held by every look at arrivals, so the regular pass and a quick one never
+#: settle the same arrival side by side and tell it twice.
+_pass_lock = threading.Lock()
+#: The library counts the quick look last saw, and since when each medium has
+#: been changing without a look (`_trigger_tick`).
+_trigger_counts: dict[str, int] | None = None
+_trigger_pending: dict[str, float] = {}
 
 #: What a state means, said after what happened.
 _STATE_SENTENCES = {
@@ -86,31 +107,69 @@ def tell(user_key: str, title: str, body: str, medium: str,
     Returns the thread sending it, so a test can wait for it, or None when
     nothing is sent.
     """
-    return _deliver(user_key, KIND, title, body,
-                    {"medium": medium[:200], "itemKey": item_key[:200]})
+    return _deliver(user_key, KIND, title, body, _opens(medium, item_key))
+
+
+def _tell_now(user_key: str, title: str, body: str, medium: str,
+              item_key: str) -> bool:
+    """`tell`, waited for. Returns whether the notice is done with (`_send`).
+
+    For a notice remembered as told (`check_troubles`), which must not be
+    remembered when it did not go out. On the regular pass's own thread,
+    which nobody is waiting on.
+    """
+    if not _sendable(user_key):
+        return False
+    return _send(user_key, _payload(KIND, title, body, _opens(medium, item_key)))
+
+
+def _opens(medium: str, item_key: str) -> dict:
+    """What a tap on a request notice opens: the request list, at the request."""
+    return {"medium": medium[:200], "itemKey": item_key[:200]}
+
+
+def _sendable(user_key: str) -> bool:
+    """Whether a notice for this account may be tried now.
+
+    Not where the server cannot send or the account did not ask, and not for
+    an hour after Jellyfin said it cannot send.
+    """
+    if not supported() or not wanted(user_key):
+        return False
+    with _guard:
+        return time.monotonic() >= _unavailable_until
+
+
+def _payload(kind: str, title: str, body: str, data: dict) -> dict:
+    return {"Title": title[:120], "Body": body[:600], "Kind": kind,
+            "ThreadId": kind, "Data": data}
 
 
 def _deliver(user_key: str, kind: str, title: str, body: str,
              data: dict) -> threading.Thread | None:
     """Send one notice of this kind, the way every notice here is sent.
 
-    Nothing where the server cannot send or the account did not ask, nothing
-    for an hour after Jellyfin said it cannot send, and on a thread of its own.
+    Where `_sendable` allows, and on a thread of its own.
     """
-    if not supported() or not wanted(user_key):
+    if not _sendable(user_key):
         return None
-    with _guard:
-        if time.monotonic() < _unavailable_until:
-            return None
-    payload = {"Title": title[:120], "Body": body[:600], "Kind": kind,
-               "ThreadId": kind, "Data": data}
-    thread = threading.Thread(target=_send, args=(user_key, payload),
+    thread = threading.Thread(target=_send,
+                              args=(user_key, _payload(kind, title, body, data)),
                               name="request-notice", daemon=True)
     thread.start()
     return thread
 
 
-def _send(user_key: str, payload: dict) -> None:
+def _send(user_key: str, payload: dict) -> bool:
+    """Hand one notice to Jellyfin. Returns whether it is done with.
+
+    Done with is on at least one of the account's phones, or an answer that
+    trying again would not change: no such account, or nothing failed (no
+    phone at all, every phone's token refused for good, or an answer without
+    counts, which may well have landed). Not done with is Jellyfin not
+    answering, Jellyfin unable to send at all, or every phone failing this
+    time (a timeout, Apple busy).
+    """
     global _unavailable_until
     try:
         result = jellyfin.notify_user(user_key, payload)
@@ -119,13 +178,17 @@ def _send(user_key: str, payload: dict) -> None:
             _unavailable_until = time.monotonic() + UNAVAILABLE_RETRY_SECONDS
         log.warning("request notices: Jellyfin cannot send notifications, so none "
                     "are tried for an hour: %s", exc)
-        return
-    except (LookupError, jellyfin.JellyfinUnavailable) as exc:
+        return False
+    except LookupError as exc:
         log.warning("request notice not delivered user=%s: %s", user_key, exc)
-        return
+        return True
+    except jellyfin.JellyfinUnavailable as exc:
+        log.warning("request notice not delivered user=%s: %s", user_key, exc)
+        return False
     log.info("request notice user=%s %r sent=%s failed=%s dropped=%s", user_key,
              payload["Title"], result.get("Sent"), result.get("Failed"),
              result.get("Dropped"))
+    return bool(result.get("Sent")) or not result.get("Failed")
 
 
 def _named(title: str, item_key: str) -> str:
@@ -205,44 +268,161 @@ def arrived(user_key: str, medium: str, items: list[tuple[str, str]]) -> None:
          f"{more} more.", medium, items[0][0])
 
 
-def check_arrivals() -> int:
+def _wanting() -> list[str]:
+    """Every account that turned notices on."""
+    return [key for key, value in store.setting_by_account(SETTING).items()
+            if value == "on"]
+
+
+def check_arrivals(medium: str | None = None) -> int:
     """Look at the requests of everybody who turned notices on. Returns how many.
 
     Reading somebody's requests is what settles an arrival, and settling one is
     what tells them (`arrived`, called from where arrivals are settled). This
     only makes sure that happens without them opening their list first. The
     descriptions they asked for are looked at after their requests.
+
+    `medium` makes it the quick look `_trigger_tick` asks for when something
+    new is in that library: only that medium, only for the accounts waiting on
+    one, against a library index read now. The one kept for list reads can be
+    a quarter of an hour old, and would not have the new arrival in it.
+    Descriptions are left to the regular pass.
+    """
+    return _arrivals(medium)[0]
+
+
+def _arrivals(medium: str | None) -> tuple[int, bool]:
+    """`check_arrivals`, and whether Jellyfin answered all through it.
+
+    False where it stopped answering before every account was looked at, so
+    the quick look that asked keeps its medium for the next tick. Nobody
+    waiting is a look finished.
     """
     if not supported():
-        return 0
-    _forget_old_description_asks()
-    wanting = [key for key, value in store.setting_by_account(SETTING).items()
-               if value == "on"]
+        return 0, True
+    if medium is None:
+        _forget_old_description_asks()
+    wanting = _wanting()
+    if medium is not None:
+        wanting = [key for key in wanting if store.outstanding_keys(key, medium)]
     if not wanting:
-        return 0
+        return 0, True
+    # Here rather than at the top: the request path imports this module.
+    from . import media, wants
+    from .books import shelves
     try:
         accounts = {account.key: account for account in jellyfin.accounts()}
-    except jellyfin.JellyfinUnavailable:
-        return 0
-    # Here rather than at the top: the request path imports this module.
-    from . import wants
+        if medium in (media.MOVIE, media.SERIES):
+            media.refresh_owned()
+    except jellyfin.JellyfinUnavailable as exc:
+        log.info("arrivals not looked at, Jellyfin is not answering: %s", exc)
+        return 0, False
     looked = 0
     for user_key in wanting:
         account = accounts.get(user_key)
         if account is None:
             continue
         try:
-            wants.states(account)
+            if medium == media.BOOK:
+                shelves.refresh_owned(account)
+            wants.states(account, medium)
             looked += 1
         except jellyfin.JellyfinUnavailable as exc:
             log.info("arrivals not looked at, Jellyfin is not answering: %s", exc)
             # The descriptions below need it too, so the pass ends here.
-            return looked
+            return looked, False
         except Exception as exc:  # noqa: BLE001 - one account failing must not
             # stop everybody after it hearing about their arrivals.
             log.warning("arrivals not looked at user=%s: %r", user_key, exc)
-    _check_descriptions([accounts[key] for key in wanting if key in accounts])
-    return looked
+    if medium is None:
+        _check_descriptions([accounts[key] for key in wanting if key in accounts])
+    return looked, True
+
+
+def check_troubles() -> int:
+    """Tell everybody who turned notices on what went wrong with their downloads.
+
+    A download that failed, finished but could not be added to the library, or
+    has stood still for `config.REQUEST_STALLED_HOURS` (`phases.TROUBLE`). Each
+    kind of trouble is told once per request: remembered across restarts, so
+    the next pass, a queue entry that drops out of one read and is back in the
+    next, or the same trouble again with the next download says nothing new
+    ("If the status is the same, I don't need to know again", Matt on alerts,
+    2026-11-02). A title failing at every retry is one notice, not one a pass;
+    the list says where it is now. Another kind of trouble is news. A tool that
+    cannot be read now is left out of this pass: not knowing is not a change.
+
+    Not a row of an imported list, as with arrivals. Returns how many troubles
+    were told.
+    """
+    if not supported():
+        return 0
+    store.forget_settled_troubles()
+    wanting = _wanting()
+    rows = [row for row in store.waiting_requests(wanting)
+            if row["allowance"] != store.IMPORT_POOL]
+    if not rows:
+        return 0
+    assessments = _assessments({row["medium"] for row in rows})
+    by_account: dict[str, list] = {}
+    for row in rows:
+        by_account.setdefault(row["user_key"], []).append(row)
+    told = 0
+    for user_key, waiting in by_account.items():
+        already = store.troubles_told(user_key)
+        news = []
+        for row in waiting:
+            found = assessments.get(row["medium"], {}).get(row["item_key"])
+            if found is None or found.phase not in phases.TROUBLE:
+                continue
+            fact = (row["medium"], row["item_key"], found.phase)
+            if fact not in already:
+                news.append((row, found, fact))
+        if not news:
+            continue
+        said = _tell_troubles(user_key, news)
+        store.record_troubles_told(user_key, said)
+        told += len(said)
+    return told
+
+
+def _assessments(waited_on: set[str]) -> dict[str, dict[str, phases.Assessment]]:
+    """Each medium's phases, read now, for the media somebody is waiting on."""
+    found = {}
+    for medium in waited_on:
+        # Films and series from their queues; None for music, which has its
+        # own word on the list already, and for a tool that cannot say now.
+        snapshot = (acquisition.assess_now() if medium == listenarr.MEDIUM
+                    else queue_details.assess_now(medium))
+        if snapshot is not None:
+            found[medium] = snapshot
+    return found
+
+
+def _tell_troubles(user_key: str, news: list) -> list[tuple[str, str, str]]:
+    """Tell one account its new troubles. Returns those that went out.
+
+    A notice each, up to a few, and one naming the first few and counting the
+    rest past that, as with arrivals. Each is waited for, and only what is
+    done with is returned to be remembered (`_send`): one Jellyfin did not
+    answer for, or that reached no phone this time, is tried again by the
+    next pass, and the hour after Jellyfin said it cannot send puts them off
+    rather than losing them.
+    """
+    if len(news) <= MOST_ARRIVALS_NAMED:
+        return [fact for row, found, fact in news
+                if _tell_now(user_key, TROUBLE_HEADINGS[found.phase],
+                             f"{_named(row['title'], row['item_key'])}: {found.sentence}",
+                             row["medium"], row["item_key"])]
+    named = ", ".join(_named(row["title"], row["item_key"])
+                      for row, _, _ in news[:MOST_ARRIVALS_NAMED])
+    more = len(news) - MOST_ARRIVALS_NAMED
+    first = news[0][0]
+    sent = _tell_now(user_key, "Downloads need a look",
+                     f"{len(news)} things you asked for ran into trouble: {named} and "
+                     f"{more} more. Your request list says what happened to each.",
+                     first["medium"], first["item_key"])
+    return [fact for _, _, fact in news] if sent else []
 
 
 def watch() -> None:
@@ -251,19 +431,89 @@ def watch() -> None:
         return
     threading.Thread(target=_arrivals_loop, name="request-arrivals",
                      daemon=True).start()
-    log.info("request notices: arrivals looked for every %d s",
+    log.info("request notices: arrivals and troubles looked for every %d s",
              config.REQUEST_NOTICE_ARRIVAL_SECONDS)
+    if config.REQUEST_ARRIVAL_TRIGGER_SECONDS:
+        threading.Thread(target=_trigger_loop, name="request-arrival-trigger",
+                         daemon=True).start()
+        log.info("request notices: library counts compared every %d s",
+                 config.REQUEST_ARRIVAL_TRIGGER_SECONDS)
 
 
 def _arrivals_loop() -> None:
     time.sleep(ARRIVALS_FIRST_DELAY_SECONDS)
     while True:
-        try:
-            check_arrivals()
-        except Exception as exc:  # noqa: BLE001 - the thread must not die, or
-            # arrivals silently stop being told.
-            log.warning("arrivals pass failed: %s", exc)
+        with _pass_lock:
+            for name, step in (("arrivals", check_arrivals),
+                               ("troubles", check_troubles)):
+                try:
+                    step()
+                except Exception as exc:  # noqa: BLE001 - the thread must not
+                    # die, or arrivals and troubles silently stop being told.
+                    log.warning("%s pass failed: %s", name, exc)
         time.sleep(config.REQUEST_NOTICE_ARRIVAL_SECONDS)
+
+
+def _trigger_loop() -> None:
+    while True:
+        time.sleep(config.REQUEST_ARRIVAL_TRIGGER_SECONDS)
+        try:
+            _trigger_tick(time.monotonic())
+        except Exception as exc:  # noqa: BLE001 - the thread must not die; the
+            # regular pass would still tell arrivals, only later.
+            log.warning("arrival trigger failed: %s", exc)
+
+
+def _trigger_tick(now: float) -> list[str]:
+    """Compare the library's counts with the last ones, and look where something arrived.
+
+    A count that moved marks its medium; the look comes at the first tick it
+    holds still, a minute or so later, by when Jellyfin has had time to say
+    what the new item is -- its count moves before its ids are filled in. A
+    medium that keeps moving is looked at every TRIGGER_BUSY_SECONDS while it
+    does, and once more when it stops. A look Jellyfin cut short is tried
+    again at the next tick. The first tick only remembers. Returns the media
+    looked at.
+    """
+    global _trigger_counts
+    if not _wanting():
+        return []
+    try:
+        counts = jellyfin.library_counts()
+    except jellyfin.JellyfinUnavailable as exc:
+        log.info("library counts not read, Jellyfin is not answering: %s", exc)
+        return []
+    previous, _trigger_counts = _trigger_counts, counts
+    if previous is None:
+        return []
+    due = []
+    for medium, count in counts.items():
+        since = _trigger_pending.get(medium)
+        if previous.get(medium) != count:
+            if since is None:
+                _trigger_pending[medium] = now
+            elif now - since >= TRIGGER_BUSY_SECONDS:
+                due.append(medium)
+                _trigger_pending[medium] = now
+        elif since is not None:
+            due.append(medium)
+    for medium in due:
+        log.info("library count moved, looking for %s arrivals", medium)
+        try:
+            with _pass_lock:
+                answered = _arrivals(medium)[1]
+        except Exception:
+            # Something nobody foresaw: not tried again every minute. The loop
+            # logs it, and the regular pass still looks.
+            _trigger_pending.pop(medium, None)
+            raise
+        if not answered:
+            # Kept, so the next tick looks again whether or not the count moves.
+            log.info("%s arrivals not all looked at; the next tick looks again", medium)
+        elif counts[medium] == previous.get(medium):
+            # Looked at once it held still: done with until it moves again.
+            _trigger_pending.pop(medium, None)
+    return due
 
 
 def new_in_series(user_key: str, series_title: str, book_title: str,

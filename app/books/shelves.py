@@ -95,6 +95,16 @@ def _list_and_publish(user: jellyfin.User) -> tuple[tuple[set, dict], dict[str, 
     return index, by_series
 
 
+def refresh_owned(user: jellyfin.User) -> tuple[set, dict]:
+    """List one account's library now and publish its index.
+
+    For a caller told that something new is in the library (`notices`), to
+    whom the cached index -- up to `OWNED_TTL_SECONDS` old, and served stale
+    while it rebuilds -- would say the new book is not there yet.
+    """
+    return _list_and_publish(user)[0]
+
+
 #: Being rebuilt, so a stale answer served to one reader is not rebuilt again
 #: by the next four.
 _refreshing_owned: set[str] = set()

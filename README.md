@@ -230,8 +230,10 @@ arriving.
   asks for of that kind waits.
 - **Reports** what became of each request: `on_its_way`, `still_looking` or
   `in_library`, with aired, queued and in-library episode counts for
-  television. A client that asks for them also gets `waiting_for_approval` and
-  `declined`.
+  television, and while it waits a sentence in `detail` saying where its
+  download is: downloading, stuck, being added, refused, failed, or nothing
+  usable found yet. A client that asks for them also gets
+  `waiting_for_approval` and `declined`.
 - **Cancels** a request, calling the acquisition off — unless somebody else in
   the household is still waiting for the same thing.
 

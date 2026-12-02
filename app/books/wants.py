@@ -322,11 +322,13 @@ def states(user_key: str, owned: tuple[set, dict] | None) -> list[dict]:
             # it, behind this read. Imported here: stamp imports this module.
             from . import stamp
             stamp.soon([r for r in rows if r["asin"] in arrived])
-        store.fulfil_requests(user_key, arrived)
-        # Told once, here, where an arrival is settled; not an imported row.
+        # Told once, here, where an arrival is settled, and only what this read
+        # closed: another reader may have settled it side by side. Not an
+        # imported row.
+        closed = store.fulfil_requests(user_key, arrived)
         notices.arrived(user_key, "book", [
             (r["asin"], r["title"]) for r in rows
-            if r["asin"] in arrived and r.get("allowance") != ledger.IMPORT_POOL])
+            if r["asin"] in closed and r.get("allowance") != ledger.IMPORT_POOL])
     else:
         log.warning("reporting %d book request(s) unsettled user=%s: the "
                     "library index could not be read", len(rows), user_key)

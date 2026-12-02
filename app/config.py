@@ -478,6 +478,16 @@ REQUEST_NOTICES = _flag("REQUEST_NOTICES")
 # How often the requests of everybody who turned notices on are looked at, so
 # an arrival is told without them having to open their list first.
 REQUEST_NOTICE_ARRIVAL_SECONDS = _int("REQUEST_NOTICE_ARRIVAL_SECONDS", 900)
+# How often Jellyfin's item counts are compared, so an arrival is looked for as
+# soon as something new is in a library rather than at the next pass above,
+# which stays as the fallback. Two small reads each time. 0 turns it off.
+REQUEST_ARRIVAL_TRIGGER_SECONDS = _int("REQUEST_ARRIVAL_TRIGGER_SECONDS", 60)
+# How long a download may make no progress before its request says it is stuck
+# and its asker is told. Long enough that a slow swarm, or a seeder who comes
+# back after a few hours, is not called stuck; short enough to be news the same
+# day, while there is still time to do something about it. 0 never calls a
+# download stuck.
+REQUEST_STALLED_HOURS = _int("REQUEST_STALLED_HOURS", 6)
 
 # How often asks waiting for a keyholder are checked against their asker's
 # allowance. One that fits goes through by itself, charged like any ask, so a
