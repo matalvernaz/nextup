@@ -324,6 +324,31 @@ CREATE TABLE IF NOT EXISTS taste_marks (
 );
 CREATE INDEX IF NOT EXISTS taste_marks_by_revision
     ON taste_marks(user_key, medium, revision);
+
+-- How far each download in flight had got when last looked at, and since when
+-- it has stood there (app/phases.py). What tells a stuck download from a slow
+-- one, which no acquisition tool's own status does reliably. Disposable: losing
+-- it only starts each download's clock again.
+CREATE TABLE IF NOT EXISTS download_progress (
+    download_key TEXT PRIMARY KEY,
+    amount       INTEGER NOT NULL,
+    changed_at   REAL NOT NULL,
+    seen_at      REAL NOT NULL
+);
+
+-- What each account has been told went wrong with a request it is waiting on:
+-- which phase (app/notices.py). Kept so a restart does not say it again, and
+-- kept per request rather than per download, so a title that fails, is grabbed
+-- again and fails again is said once, not at every retry. Dropped once the
+-- request stops waiting.
+CREATE TABLE IF NOT EXISTS request_troubles (
+    user_key TEXT NOT NULL,
+    medium   TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    phase    TEXT NOT NULL,
+    told_at  REAL NOT NULL,
+    PRIMARY KEY (user_key, medium, item_key, phase)
+);
 """
 
 #: The audiobook engine's caches and its own user-scoped state. Separate from
@@ -701,7 +726,7 @@ def nothing_to_rekey() -> bool:
 USER_SCOPED_TABLES = ("requests", "submitted", "dismissed", "runs",
                       "recommendation_items", "feedback_events", "shelves",
                       "held_requests", "followed_series", "description_asks",
-                      "taste_marks")
+                      "taste_marks", "request_troubles")
 
 
 def rekey_users(name_to_id: dict[str, str]) -> int:
@@ -981,17 +1006,27 @@ def clear_cap(user_key: str, medium: str) -> bool:
             (user_key, medium)).rowcount > 0
 
 
-def mark_arrived(user_key: str, medium: str, item_keys: set[str]) -> None:
-    """Close the requests whose media are now in the library."""
+def mark_arrived(user_key: str, medium: str, item_keys: set[str]) -> set[str]:
+    """Close the requests whose media are now in the library. Returns those this closed.
+
+    Two readers can find the same request arrived side by side -- the pass, the
+    quick look, the person opening their list -- and each then closes it. Only
+    the one whose update closed a request gets its key back, so an arrival is
+    told once, by whoever settled it.
+    """
     if not item_keys:
-        return
+        return set()
     now = time.time()
+    closed = set()
     with db() as conn:
-        conn.executemany(
-            "UPDATE requests SET fulfilled_at=? "
-            "WHERE user_key=? AND medium=? AND item_key=? "
-            "AND fulfilled_at IS NULL",
-            [(now, user_key, medium, key) for key in item_keys])
+        for key in item_keys:
+            if conn.execute(
+                    "UPDATE requests SET fulfilled_at=? "
+                    "WHERE user_key=? AND medium=? AND item_key=? "
+                    "AND fulfilled_at IS NULL",
+                    (now, user_key, medium, key)).rowcount:
+                closed.add(key)
+    return closed
 
 
 def forget(user_key: str, medium: str, item_key: str) -> bool:
@@ -1361,6 +1396,104 @@ def prune_description_asks(before: float) -> int:
         return conn.execute(
             "DELETE FROM description_asks WHERE asked_at < ?",
             (before,)).rowcount
+
+
+#: How long a download no tool reports any more is remembered. Long enough to
+#: outlast an acquisition tool being down for a weekend.
+DOWNLOAD_PROGRESS_KEEP_DAYS = 7
+
+
+def observe_downloads(amounts: dict[str, int], now: float) -> dict[str, float]:
+    """Since when each of these downloads has stood at the amount given.
+
+    `amounts` is how far each download in flight has got, under a key naming
+    the tool and the tool's own id for it. A download seen for the first time,
+    or seen to have moved, counts from `now`: nothing is called stuck on a
+    first look, only on having been seen standing still. Returns when each
+    key's amount last changed.
+
+    Downloads no tool has reported for DOWNLOAD_PROGRESS_KEEP_DAYS are
+    forgotten.
+    """
+    forget_before = now - DOWNLOAD_PROGRESS_KEEP_DAYS * 24 * 3600
+    with db() as conn:
+        # The right-hand sides read the row as it was, so `changed_at` compares
+        # the stored amount, not the one being written beside it.
+        #
+        # Two readers can overlap (a list's refresh and the regular pass), and
+        # the slower can write an older amount after a newer one, which reads
+        # as the download moving. Left so, deliberately: that needs a download
+        # that moved while both were reading, so it can only start a stuck
+        # clock again once, late by about one reading's gap, and a download
+        # that has truly stood still gives every reader the same amount.
+        # Ordering by `seen_at` would not close it either: `now` is taken after
+        # a tool's reads, so the reader holding the older amount can carry the
+        # newer time.
+        conn.executemany(
+            "INSERT INTO download_progress (download_key, amount, changed_at, "
+            "seen_at) VALUES (?,?,?,?) ON CONFLICT (download_key) DO UPDATE SET "
+            "changed_at=CASE WHEN amount=excluded.amount THEN changed_at "
+            "ELSE excluded.changed_at END, "
+            "amount=excluded.amount, seen_at=excluded.seen_at",
+            [(key, amount, now, now) for key, amount in amounts.items()])
+        conn.execute("DELETE FROM download_progress WHERE seen_at < ?",
+                     (forget_before,))
+        found = {}
+        for key in amounts:
+            row = conn.execute(
+                "SELECT changed_at FROM download_progress WHERE download_key=?",
+                (key,)).fetchone()
+            if row is not None:
+                found[key] = row["changed_at"]
+    return found
+
+
+def waiting_requests(user_keys: list[str]) -> list[sqlite3.Row]:
+    """Every request of these accounts that has not reached the library yet."""
+    if not user_keys:
+        return []
+    marks = ",".join("?" * len(user_keys))
+    with db() as conn:
+        return list(conn.execute(
+            "SELECT user_key, medium, item_key, title, allowance FROM requests "
+            f"WHERE fulfilled_at IS NULL AND user_key IN ({marks}) "
+            "ORDER BY requested_at", user_keys))
+
+
+def troubles_told(user_key: str) -> set[tuple[str, str, str]]:
+    """(medium, item key, phase) for each trouble this account was told of."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT medium, item_key, phase FROM request_troubles "
+            "WHERE user_key=?", (user_key,)).fetchall()
+    return {(row["medium"], row["item_key"], row["phase"]) for row in rows}
+
+
+def record_troubles_told(user_key: str,
+                         told: list[tuple[str, str, str]]) -> None:
+    """Remember that this account was told of these, as `troubles_told` gives them."""
+    now = time.time()
+    with db() as conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO request_troubles "
+            "(user_key, medium, item_key, phase, told_at) "
+            "VALUES (?,?,?,?,?)",
+            [(user_key, *entry, now) for entry in told])
+
+
+def forget_settled_troubles() -> int:
+    """Forget what was told about requests no longer waiting. Returns how many.
+
+    Arrived, cancelled or gone, a request has nothing more to go wrong, and
+    asked for again it is a new request whose troubles are news.
+    """
+    with db() as conn:
+        return conn.execute(
+            "DELETE FROM request_troubles WHERE NOT EXISTS ("
+            "SELECT 1 FROM requests WHERE requests.user_key=request_troubles.user_key "
+            "AND requests.medium=request_troubles.medium "
+            "AND requests.item_key=request_troubles.item_key "
+            "AND requests.fulfilled_at IS NULL)").rowcount
 
 
 

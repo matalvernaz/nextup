@@ -858,6 +858,28 @@ def audio_count() -> int:
         raise JellyfinUnavailable(str(exc)) from exc
 
 
+def library_counts() -> dict[str, int]:
+    """How many films, episodes, songs and audiobooks the library holds, by medium.
+
+    Compared minute by minute to notice that something new has arrived
+    (`notices`), so it must stay cheap: two small reads, about half a second
+    between them, against listing anything. Episodes rather than series,
+    because a series request settles as its episodes arrive.
+    """
+    try:
+        with _client() as c:
+            counts = c.get("/Items/Counts").raise_for_status().json()
+            books = c.get("/Items", params={
+                "includeItemTypes": AUDIOBOOK_TYPE, "recursive": "true", "limit": 0,
+            }).raise_for_status().json()
+        return {"movie": int(counts.get("MovieCount", 0)),
+                "series": int(counts.get("EpisodeCount", 0)),
+                "music": int(counts.get("SongCount", 0)),
+                "book": int(books.get("TotalRecordCount", 0))}
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+        raise JellyfinUnavailable(str(exc)) from exc
+
+
 def visible_playlists(uid: str) -> list[dict]:
     """The playlists this account can see: its own, shared ones, and open ones.
 

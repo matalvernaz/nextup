@@ -214,5 +214,43 @@ wants.states = reading
 check.equal(told(OTHER), [("Ready to watch", "Film 30 is in the library.")],
             "one account's list failing does not stop the next being read")
 
+# --- two readers settling one arrival side by side say it once ----------------------------------
+# The pass, the quick look and the person opening their list can each read a request
+# as waiting before any of them closes it. Here the pass has read it; before its
+# update lands, a second reader reads the request as waiting too and settles it.
+
+real_mark_arrived = store.mark_arrived
+interleaved: list[bool] = []
+
+
+def second_reader_first(second_reader):
+    def mark_arrived(user_key, medium, item_keys):
+        if not interleaved:
+            interleaved.append(True)
+            second_reader()
+        return real_mark_arrived(user_key, medium, item_keys)
+    return mark_arrived
+
+
+delivered.clear()
+ask_film(KID, 40)
+OWNED["movies"].add("40")
+store.mark_arrived = second_reader_first(lambda: wants.states(KID))
+notices.check_arrivals()
+store.mark_arrived = real_mark_arrived
+check.equal(told(KID), [("Ready to watch", "Film 40 is in the library.")],
+            "a film two readers settle side by side is said once")
+
+delivered.clear()
+interleaved.clear()
+book_wants.want(KID, "B41", "Another Book")
+BOOKS_OWNED.add("B41")
+store.mark_arrived = second_reader_first(
+    lambda: book_wants.states(KID.key, (set(BOOKS_OWNED), {})))
+notices.check_arrivals()
+store.mark_arrived = real_mark_arrived
+check.equal(told(KID), [("Ready to listen", "Book B41 is in the library.")],
+            "a book two readers settle side by side is said once")
+
 harness.cleanup()
 raise SystemExit(check.report())

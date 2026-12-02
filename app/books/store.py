@@ -136,9 +136,12 @@ def daily_cap(user_key: str, configured: int) -> int:
     return store.daily_cap(user_key, MEDIUM, configured)
 
 
-def fulfil_requests(user_key: str, asins: set) -> None:
-    """Stop the clock on requests whose book has since reached the library."""
-    store.mark_arrived(user_key, MEDIUM, set(asins))
+def fulfil_requests(user_key: str, asins: set) -> set[str]:
+    """Stop the clock on requests whose book has since reached the library.
+
+    Returns the ASINs this call closed (`store.mark_arrived`).
+    """
+    return store.mark_arrived(user_key, MEDIUM, set(asins))
 
 
 def forget_request(user_key: str, asin: str) -> bool:

@@ -22,7 +22,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 
 from . import (approvals, arr, config, describarr, feedback, gone, held,
                imports, jellyfin, logs, media, notices, playlists, podcasts,
-               recommendations, seasons, store, taste, wants)
+               queue_details, recommendations, seasons, store, taste, wants)
 from .books import acquisition
 
 log = logs.get("api")
@@ -397,7 +397,7 @@ def get_requests(medium: str | None = None, held_asks: bool = Query(
                    "arrived is not known.") from exc
     return {
         "version": config.API_VERSION,
-        "requests": acquisition.enrich(rows, key="itemKey"),
+        "requests": queue_details.enrich(acquisition.enrich(rows, key="itemKey")),
         "remainingToday": {found.key: wants.allowance(user, found.key)
                            for found in media.available().values()},
     }
