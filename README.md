@@ -234,6 +234,13 @@ arriving.
   download is: downloading, stuck, being added, refused, failed, or nothing
   usable found yet. A client that asks for them also gets
   `waiting_for_approval` and `declined`.
+- **Searches again** for a waiting film or series nothing usable has been
+  found for: a day after it was asked for, two days after that, four, then
+  every week, a few an hour (`RESEARCH_PASS_SECONDS`, `RESEARCH_PER_PASS`;
+  a pass length of 0 turns it off). Radarr and Sonarr search once and then
+  only watch for new releases, so a copy they missed the first time stayed
+  missed. Its `detail` says when the next search is. Not for the rows of an
+  imported list.
 - **Cancels** a request, calling the acquisition off — unless somebody else in
   the household is still waiting for the same thing.
 
