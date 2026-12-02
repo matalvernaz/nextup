@@ -753,8 +753,15 @@ def _described(
                 described["episodesQueued"] = progress.episodes_queued
     elif row["medium"] == media.MUSIC and state != IN_LIBRARY:
         if reported:
-            described["tracksInLibrary"] = reported.get("have")
-            described["tracksTotal"] = reported.get("total")
+            # Counted where there is more than one track to count: an album or
+            # an artist, which arrives a track at a time. A client with counts
+            # says them instead of the sentence, so a single song read "0 of 1
+            # tracks" and never why it was waiting or when it would be looked
+            # for next, which its sentence says (2026-12-02).
+            total = reported.get("total")
+            if isinstance(total, int) and total > 1:
+                described["tracksInLibrary"] = reported.get("have")
+                described["tracksTotal"] = total
             described["detail"] = reported.get("message")
     return described
 
