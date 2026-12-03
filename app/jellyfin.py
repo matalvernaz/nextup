@@ -573,6 +573,37 @@ def item_with_path(item_id: str, user_id: str) -> dict | None:
         raise JellyfinUnavailable(str(exc)) from exc
 
 
+#: How many ids one `/Items?ids=` read carries. An id is 32 characters and a
+#: comma, so a hundred keeps the address near 3.3 KB, well inside what any
+#: proxy between here and Jellyfin passes.
+_IDS_PER_READ = 100
+
+
+def items_by_id(item_ids: list[str], user_id: str, fields: str) -> list[dict]:
+    """Several items read at once, in whatever order Jellyfin answers.
+
+    The batch form of `item_with_path`, for a list of books answered together:
+    a whole series marked from the library is one read rather than one per
+    book. An id Jellyfin does not know is simply absent from the answer.
+    Raises `JellyfinUnavailable` when Jellyfin cannot be asked, so a caller can
+    tell "no such book" from "nobody answered".
+    """
+    found: list[dict] = []
+    try:
+        with _client() as c:
+            for start in range(0, len(item_ids), _IDS_PER_READ):
+                found.extend(_all_items(c, {
+                    "ids": ",".join(item_ids[start:start + _IDS_PER_READ]),
+                    "userId": user_id,
+                    "fields": fields,
+                    "limit": _PAGE,
+                }))
+    except httpx.HTTPError as exc:
+        log.warning("items lookup failed count=%d: %s", len(item_ids), exc)
+        raise JellyfinUnavailable(str(exc)) from exc
+    return found
+
+
 def _items(medium: str, item_type: str, fields: str) -> list[dict]:
     """Every item of one type across a medium's libraries."""
     out: list[dict] = []
