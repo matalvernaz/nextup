@@ -20,6 +20,7 @@ import functools
 import math
 import re
 import threading
+import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
@@ -1713,10 +1714,36 @@ def _playlist_name(user: jellyfin.User) -> str:
     return f"{config.PLAYLIST_NAME} — {user.name}"
 
 
+class _Laps:
+    """How long each stretch of one build took, for the line the build logs.
+
+    A build was one figure, and learning that fourteen of its twenty seven
+    seconds were Jellyfin's listing and five were catalogue searches took a
+    profiler and a copy of the database. The stretches are named after what
+    dominates each, not after everything done in it.
+    """
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self._clock = clock
+        self._since = clock()
+        self._laps: list[tuple[str, float]] = []
+
+    def lap(self, name: str) -> None:
+        """Close the stretch that began at the last lap, under this name."""
+        now = self._clock()
+        self._laps.append((name, now - self._since))
+        self._since = now
+
+    def __str__(self) -> str:
+        return " ".join(f"{name}={seconds:.1f}s" for name, seconds in self._laps)
+
+
 def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
     """Build one user's shelves and update only that user's playlist."""
     run_id = store.start_run(user.key)
+    laps = _Laps()
     library = jellyfin.books(user.id)
+    laps.lap("listing")
     # Read before the marks are, so a mark landing during this build leaves
     # the shelf reading as older than it and rebuilt again.
     marks_revision = marking.revision(user.key, store.MEDIUM)
@@ -1829,6 +1856,8 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
                 unowned.setdefault(
                     sim["asin"], {**sim, "source": "audible_sims"})
 
+    laps.lap("neighbours")
+
     # --- one shared vocabulary for both shelves ---
     # Owned books and candidates must be vectorised against the same idf or their
     # scores cannot be compared against one taste profile.
@@ -1875,6 +1904,8 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
         if key not in vectors:
             vectors[key] = textmodel.vectorise(
                 textmodel.tokenise(cand.get("description") or ""), idf)
+
+    laps.lap("text")
 
     # --- own shelf: on disk, unplayed, ranked ---
     own = []
@@ -1984,6 +2015,8 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
             "why": ["recently added to your library"],
             "source": "recent",
         } for item in recent[: config.MAX_SHELF]]
+
+    laps.lap("owned")
 
     # --- discover shelf: not on disk ---
     suppressed = store.suppressed_asins(user.key) | listenarr.queued_asins()
@@ -2095,6 +2128,7 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
             continue
         discover.append(kept_book)
 
+    laps.lap("discover")
     store.prune_attribution()
     for surface, rows in (("owned", own), ("discover", discover)):
         for recommendation_rank, row in enumerate(rows, start=1):
@@ -2120,10 +2154,11 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
         except Exception as exc:  # noqa: BLE001
             log.warning("could not write the playlist user=%s: %s", user.key, exc)
 
+    laps.lap("saved")
     log.info("run user=%s library=%d seeds=%d ratings=%d blend=%.2f "
-             "own=%d unowned=%d playlist=%s",
+             "own=%d unowned=%d playlist=%s took %s",
              user.key, len(library), len(seeds), rating_count, blend,
-             len(own), len(discover), playlist_id or "skipped")
+             len(own), len(discover), playlist_id or "skipped", laps)
     store.finish_run(run_id, len(seeds), len(own), len(discover),
                      note=(f"playlist={playlist_id or 'skipped'} ratings={rating_count} "
                            f"blend={blend:.2f} ranker={RANKER_VERSION} "
