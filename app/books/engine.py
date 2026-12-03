@@ -16,9 +16,11 @@ Partial listens contribute in proportion to progress rather than counting like
 completed books. Ratings are signed and ramped once enough exist to avoid letting
 one early score reorder the whole shelf.
 """
+import functools
 import math
 import re
 import threading
+import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
@@ -281,11 +283,24 @@ def _authors(item: dict) -> list[str]:
 _ARTIST_SEPARATOR = re.compile(r"\s*[;,]\s*|\s+&\s+")
 
 
+#: How many normalised names are remembered. A library's titles, authors,
+#: narrators and genres together are far fewer; past this the oldest go.
+_NORMALISED_NAMES_KEPT = 65536
+
+
+@functools.lru_cache(maxsize=_NORMALISED_NAMES_KEPT)
 def _norm(text: str) -> str:
-    """Lowercase, punctuation-stripped, whitespace-collapsed."""
+    """Lowercase, punctuation-stripped, whitespace-collapsed.
+
+    Remembered, because the same few thousand names are asked about over and
+    over: scoring one shelf normalised every author and genre in the taste
+    profile again for every book it looked at, a million calls a build and
+    three of its seconds (2026-12-03). The answer depends on the text alone.
+    """
     return " ".join("".join(c if c.isalnum() or c.isspace() else " " for c in text).lower().split())
 
 
+@functools.lru_cache(maxsize=_NORMALISED_NAMES_KEPT)
 def _norm_author(name: str) -> str:
     """`_norm`, with runs of initials joined: "R. C. Joshua" == "RC Joshua".
 
@@ -408,10 +423,14 @@ def _seed_sims(item: dict, *, catalogue: _CatalogueLookups | None = None) -> lis
     if cached_alias == "":
         return []
     if cached_alias:
-        tried.add(cached_alias)
-        products = audible.sims(cached_alias)
-        if products:
-            return products
+        # The catalogue said which edition this is, within the alias's
+        # lifetime, so it is not asked again until that lapses: only the
+        # edition's neighbours are, and those have a cache and a lifetime of
+        # their own. A book Audible lists nothing beside used to be searched
+        # for twice on every build, to be told what was already known.
+        if cached_alias in tried:
+            return []
+        return audible.sims(cached_alias)
 
     # An absent catalogue cannot establish that an edition does not exist.
     # Leave the alias unresolved so connecting Listenarr later can resolve it.
@@ -425,7 +444,8 @@ def _seed_sims(item: dict, *, catalogue: _CatalogueLookups | None = None) -> lis
     authors = _authors(item)
     if authors:
         queries.append(f"{title} {authors[0]}")
-    identified = bool(cached_alias)
+    own_edition = ""
+    another_edition = False
     for query in queries:
         try:
             rows = catalogue.search(query, require_complete=True)
@@ -434,21 +454,30 @@ def _seed_sims(item: dict, *, catalogue: _CatalogueLookups | None = None) -> lis
             # answer. Local history can still rank the owned shelf this pass.
             return []
         resolved = _matching_audible_asin(item, rows)
-        identified |= bool(resolved)
-        if not resolved or resolved in tried:
+        if not resolved:
+            continue
+        if resolved in tried:
+            # Only the library's own identifier can be here on a first match.
+            own_edition = own_edition or resolved
             continue
         tried.add(resolved)
+        another_edition = True
         # Identity does not depend on the neighbour service being available.
         # Keep a real match even when Audible's similarity request fails.
         store.put_audible_alias(source_key, resolved)
         products = audible.sims(resolved)
         if products:
             return products
-    # Negative resolution is cached for the same bounded TTL as a successful
-    # alias. Otherwise every ASIN-less seed pays two catalogue searches on every
-    # refresh even when Audible has no exact edition to connect it to.
-    if not identified:
-        store.put_audible_alias(source_key, "")
+    # What the catalogue said is kept for the same bounded TTL whatever it
+    # was. Another edition was kept above as it was found. No edition at all
+    # is kept as the empty alias, and a search that found only the copy the
+    # library already holds is kept as that copy's own identifier. Without the
+    # first of those, every ASIN-less seed paid two catalogue searches on
+    # every refresh; without the second, so did every seed Audible lists
+    # nothing beside, six of one account's 143 and five seconds of each of its
+    # builds (2026-12-03).
+    if not another_edition:
+        store.put_audible_alias(source_key, own_edition)
     return []
 
 
@@ -1685,10 +1714,36 @@ def _playlist_name(user: jellyfin.User) -> str:
     return f"{config.PLAYLIST_NAME} — {user.name}"
 
 
+class _Laps:
+    """How long each stretch of one build took, for the line the build logs.
+
+    A build was one figure, and learning that fourteen of its twenty seven
+    seconds were Jellyfin's listing and five were catalogue searches took a
+    profiler and a copy of the database. The stretches are named after what
+    dominates each, not after everything done in it.
+    """
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self._clock = clock
+        self._since = clock()
+        self._laps: list[tuple[str, float]] = []
+
+    def lap(self, name: str) -> None:
+        """Close the stretch that began at the last lap, under this name."""
+        now = self._clock()
+        self._laps.append((name, now - self._since))
+        self._since = now
+
+    def __str__(self) -> str:
+        return " ".join(f"{name}={seconds:.1f}s" for name, seconds in self._laps)
+
+
 def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
     """Build one user's shelves and update only that user's playlist."""
     run_id = store.start_run(user.key)
+    laps = _Laps()
     library = jellyfin.books(user.id)
+    laps.lap("listing")
     # Read before the marks are, so a mark landing during this build leaves
     # the shelf reading as older than it and rebuilt again.
     marks_revision = marking.revision(user.key, store.MEDIUM)
@@ -1801,6 +1856,8 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
                 unowned.setdefault(
                     sim["asin"], {**sim, "source": "audible_sims"})
 
+    laps.lap("neighbours")
+
     # --- one shared vocabulary for both shelves ---
     # Owned books and candidates must be vectorised against the same idf or their
     # scores cannot be compared against one taste profile.
@@ -1847,6 +1904,8 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
         if key not in vectors:
             vectors[key] = textmodel.vectorise(
                 textmodel.tokenise(cand.get("description") or ""), idf)
+
+    laps.lap("text")
 
     # --- own shelf: on disk, unplayed, ranked ---
     own = []
@@ -1956,6 +2015,8 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
             "why": ["recently added to your library"],
             "source": "recent",
         } for item in recent[: config.MAX_SHELF]]
+
+    laps.lap("owned")
 
     # --- discover shelf: not on disk ---
     suppressed = store.suppressed_asins(user.key) | listenarr.queued_asins()
@@ -2067,6 +2128,7 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
             continue
         discover.append(kept_book)
 
+    laps.lap("discover")
     store.prune_attribution()
     for surface, rows in (("owned", own), ("discover", discover)):
         for recommendation_rank, row in enumerate(rows, start=1):
@@ -2092,10 +2154,11 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
         except Exception as exc:  # noqa: BLE001
             log.warning("could not write the playlist user=%s: %s", user.key, exc)
 
+    laps.lap("saved")
     log.info("run user=%s library=%d seeds=%d ratings=%d blend=%.2f "
-             "own=%d unowned=%d playlist=%s",
+             "own=%d unowned=%d playlist=%s took %s",
              user.key, len(library), len(seeds), rating_count, blend,
-             len(own), len(discover), playlist_id or "skipped")
+             len(own), len(discover), playlist_id or "skipped", laps)
     store.finish_run(run_id, len(seeds), len(own), len(discover),
                      note=(f"playlist={playlist_id or 'skipped'} ratings={rating_count} "
                            f"blend={blend:.2f} ranker={RANKER_VERSION} "
