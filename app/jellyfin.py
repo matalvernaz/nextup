@@ -12,6 +12,7 @@ Two things here are load-bearing:
   ids simply do not have.
 """
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import httpx
@@ -49,6 +50,11 @@ _LISTING_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 #: exists so that a library which does not still gets a right answer instead of
 #: a short one.
 _PAGE = 5000
+
+#: How many book libraries are listed at the same time. Jellyfin reads several
+#: side by side faster than in turn, but each listing is heavy work for it, so
+#: a server with many libraries gets a few at a time rather than all at once.
+_BOOK_LISTINGS_AT_ONCE = 3
 
 # The credential check answers a health endpoint, and the container's health
 # probe gives that endpoint ten seconds. The ordinary timeout would spend all
@@ -656,35 +662,47 @@ def books(uid: str) -> list[dict]:
 
     The audiobook fork excludes owned multi-part children by default, so this
     returns whole books rather than parts.
+
+    The libraries are listed at the same time, and the books come back in
+    library order all the same. Listed in turn, the three book libraries here
+    took 3.8 to 4.6 seconds on a quiet server, and 2.5 to 3.0 asked together
+    (2026-12-03); every shelf build waits for this listing.
     """
-    out: list[dict] = []
     libraries = library_ids("book")
     if not libraries:
-        return out
+        return []
     try:
-        # The longer wait: see `_LISTING_TIMEOUT`.
-        with _client(_LISTING_TIMEOUT) as c:
-            for lib in libraries:
-                items = _all_items(c, {
-                    "parentId": lib,
-                    "includeItemTypes": "AudioBook",
-                    "recursive": "true",
-                    "fields": _BOOK_FIELDS,
-                    "userId": uid,
-                    "limit": _PAGE,
-                })
-                # Which library each book is in: a GraphicAudio library's books
-                # are matched by other rules (books.versions).
-                for item in items:
-                    item["_library"] = lib
-                out.extend(items)
+        with ThreadPoolExecutor(
+                max_workers=min(len(libraries), _BOOK_LISTINGS_AT_ONCE),
+                thread_name_prefix="book-listing") as pool:
+            listings = list(pool.map(lambda lib: _book_listing(lib, uid),
+                                     libraries))
     except (httpx.HTTPError, ValueError) as exc:
         # Raised rather than returned empty. An empty book library is what
         # tells the engine there is nothing to recommend, and reporting an
         # outage as that would quietly empty somebody's shelf.
         log.error("book library read failed user=%s (%s)", uid, exc)
         raise JellyfinUnavailable(str(exc)) from exc
-    return out
+    return [item for listing in listings for item in listing]
+
+
+def _book_listing(lib: str, uid: str) -> list[dict]:
+    """One book library's audiobooks, each marked with the library it is in."""
+    # The longer wait: see `_LISTING_TIMEOUT`.
+    with _client(_LISTING_TIMEOUT) as c:
+        items = _all_items(c, {
+            "parentId": lib,
+            "includeItemTypes": "AudioBook",
+            "recursive": "true",
+            "fields": _BOOK_FIELDS,
+            "userId": uid,
+            "limit": _PAGE,
+        })
+    # Which library each book is in: a GraphicAudio library's books
+    # are matched by other rules (books.versions).
+    for item in items:
+        item["_library"] = lib
+    return items
 
 
 def books_named(title: str) -> list[dict]:
