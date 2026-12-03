@@ -408,10 +408,14 @@ def _seed_sims(item: dict, *, catalogue: _CatalogueLookups | None = None) -> lis
     if cached_alias == "":
         return []
     if cached_alias:
-        tried.add(cached_alias)
-        products = audible.sims(cached_alias)
-        if products:
-            return products
+        # The catalogue said which edition this is, within the alias's
+        # lifetime, so it is not asked again until that lapses: only the
+        # edition's neighbours are, and those have a cache and a lifetime of
+        # their own. A book Audible lists nothing beside used to be searched
+        # for twice on every build, to be told what was already known.
+        if cached_alias in tried:
+            return []
+        return audible.sims(cached_alias)
 
     # An absent catalogue cannot establish that an edition does not exist.
     # Leave the alias unresolved so connecting Listenarr later can resolve it.
@@ -425,7 +429,8 @@ def _seed_sims(item: dict, *, catalogue: _CatalogueLookups | None = None) -> lis
     authors = _authors(item)
     if authors:
         queries.append(f"{title} {authors[0]}")
-    identified = bool(cached_alias)
+    own_edition = ""
+    another_edition = False
     for query in queries:
         try:
             rows = catalogue.search(query, require_complete=True)
@@ -434,21 +439,30 @@ def _seed_sims(item: dict, *, catalogue: _CatalogueLookups | None = None) -> lis
             # answer. Local history can still rank the owned shelf this pass.
             return []
         resolved = _matching_audible_asin(item, rows)
-        identified |= bool(resolved)
-        if not resolved or resolved in tried:
+        if not resolved:
+            continue
+        if resolved in tried:
+            # Only the library's own identifier can be here on a first match.
+            own_edition = own_edition or resolved
             continue
         tried.add(resolved)
+        another_edition = True
         # Identity does not depend on the neighbour service being available.
         # Keep a real match even when Audible's similarity request fails.
         store.put_audible_alias(source_key, resolved)
         products = audible.sims(resolved)
         if products:
             return products
-    # Negative resolution is cached for the same bounded TTL as a successful
-    # alias. Otherwise every ASIN-less seed pays two catalogue searches on every
-    # refresh even when Audible has no exact edition to connect it to.
-    if not identified:
-        store.put_audible_alias(source_key, "")
+    # What the catalogue said is kept for the same bounded TTL whatever it
+    # was. Another edition was kept above as it was found. No edition at all
+    # is kept as the empty alias, and a search that found only the copy the
+    # library already holds is kept as that copy's own identifier. Without the
+    # first of those, every ASIN-less seed paid two catalogue searches on
+    # every refresh; without the second, so did every seed Audible lists
+    # nothing beside, six of one account's 143 and five seconds of each of its
+    # builds (2026-12-03).
+    if not another_edition:
+        store.put_audible_alias(source_key, own_edition)
     return []
 
 
