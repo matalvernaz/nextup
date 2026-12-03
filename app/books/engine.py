@@ -16,6 +16,7 @@ Partial listens contribute in proportion to progress rather than counting like
 completed books. Ratings are signed and ramped once enough exist to avoid letting
 one early score reorder the whole shelf.
 """
+import functools
 import math
 import re
 import threading
@@ -281,11 +282,24 @@ def _authors(item: dict) -> list[str]:
 _ARTIST_SEPARATOR = re.compile(r"\s*[;,]\s*|\s+&\s+")
 
 
+#: How many normalised names are remembered. A library's titles, authors,
+#: narrators and genres together are far fewer; past this the oldest go.
+_NORMALISED_NAMES_KEPT = 65536
+
+
+@functools.lru_cache(maxsize=_NORMALISED_NAMES_KEPT)
 def _norm(text: str) -> str:
-    """Lowercase, punctuation-stripped, whitespace-collapsed."""
+    """Lowercase, punctuation-stripped, whitespace-collapsed.
+
+    Remembered, because the same few thousand names are asked about over and
+    over: scoring one shelf normalised every author and genre in the taste
+    profile again for every book it looked at, a million calls a build and
+    three of its seconds (2026-12-03). The answer depends on the text alone.
+    """
     return " ".join("".join(c if c.isalnum() or c.isspace() else " " for c in text).lower().split())
 
 
+@functools.lru_cache(maxsize=_NORMALISED_NAMES_KEPT)
 def _norm_author(name: str) -> str:
     """`_norm`, with runs of initials joined: "R. C. Joshua" == "RC Joshua".
 
