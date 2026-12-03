@@ -169,7 +169,7 @@ check.equal([(row["asin"], row["action"]) for row in events], [("B0BOOK", "had")
 # --- capabilities, both routes ----------------------------------------------------
 # Nothing configured: no media to ask for, no libraries to rank. The block is
 # about marking suggestions, so it is there whatever else is or is not.
-from app import listenarr, media  # noqa: E402
+from app import feedback, listenarr, media  # noqa: E402
 from app.books import wants as book_wants  # noqa: E402
 
 media.available = lambda: {}
@@ -179,8 +179,9 @@ book_wants.allowance = lambda user: 3
 book_wants.daily_cap = lambda user: 3
 caps = client.get("/api/v1/capabilities")
 check.equal(caps.status_code, 200, "capabilities answer")
-check.equal(caps.json().get("feedback"), {"supported": True},
-            "the request API says suggestions can be marked")
+check.equal(caps.json().get("feedback"),
+            {"supported": True, "list": True, "manyLimit": feedback.MANY_LIMIT},
+            "the request API says suggestions can be marked, listed and marked several at once")
 legacy = client.get("/nextread/api/v1/capabilities")
 check.equal(legacy.status_code, 200, "the book screen's capabilities answer")
 check.equal(legacy.json().get("feedback"), {"supported": True},

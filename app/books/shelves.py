@@ -567,6 +567,38 @@ def owned_details(user: jellyfin.User, item_id: str) -> dict:
             "asin": engine._asin(item) or ""}
 
 
+def owned_details_many(user: jellyfin.User, item_ids: list[str]) -> dict[str, dict]:
+    """`owned_details` for several library books at once, keyed by the id each came as.
+
+    One Jellyfin read for every book this account's own shelf does not
+    already describe, rather than one each: a series answered whole from the
+    library can be forty books. A book neither knows gets no entry, and its
+    mark then matches by id alone, as one made singly would.
+    """
+    wanted = {jellyfin.normalise_id(item_id): item_id for item_id in item_ids}
+    found: dict[str, dict] = {}
+    for row in _cached_rows(user.key, "own"):
+        given = wanted.get(jellyfin.normalise_id(row.get("id") or ""))
+        if given is not None and given not in found and row.get("authors"):
+            found[given] = {"title": row.get("title") or "",
+                            "authors": list(row.get("authors") or []),
+                            "asin": row.get("asin") or ""}
+    missing = [given for given in wanted.values() if given not in found]
+    if not missing:
+        return found
+    try:
+        items = jellyfin.items_by_id(missing, user.id, "People,ProviderIds")
+    except jellyfin.JellyfinUnavailable:
+        return found
+    for item in items:
+        given = wanted.get(jellyfin.normalise_id(item.get("Id") or ""))
+        if given is not None and given not in found:
+            found[given] = {"title": item.get("Name") or "",
+                            "authors": engine._authors(item),
+                            "asin": engine._asin(item) or ""}
+    return found
+
+
 def playlist_owed(user: jellyfin.User) -> None:
     """Have the next read publish this account's playlist again.
 

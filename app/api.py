@@ -272,7 +272,14 @@ def capabilities(protocol: int = 1,
         # this" or "already had it" (POST /feedback). Additive: a client that
         # predates it offers none of the three, and a recommendation row
         # carries `opinion` only when it has one.
-        "feedback": {"supported": True},
+        #
+        # `list`: GET /feedback answers every mark an account has made in a
+        # medium, so a client can say "liked it" beside a book in its own
+        # library lists, where no suggestion row carries it. `manyLimit`: how
+        # many marks one POST /feedback/many may carry, as when a whole series
+        # is answered at once. Both additive.
+        "feedback": {"supported": True, "list": True,
+                     "manyLimit": feedback.MANY_LIMIT},
     }
 
 
@@ -309,6 +316,44 @@ def post_feedback(user: jellyfin.User = Depends(caller),
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except taste.Changed as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/feedback")
+def get_feedback(medium: str,
+                 user: jellyfin.User = Depends(caller)) -> dict:
+    """Every mark this account has made in one medium that still says something.
+
+    For a client's own lists, where no suggestion row carries `opinion`: a
+    book in the library said "liked it" about, or "less like this". Each row
+    is `itemKey`, `surface`, `opinion` ("" for none), `had` and `revision`,
+    and a book's `asin` where one is known; `revision` at the top is the
+    newest change, taken back ones included.
+    """
+    try:
+        return {"version": config.API_VERSION, **feedback.answers(user, medium)}
+    except taste.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/feedback/many")
+def post_feedback_many(user: jellyfin.User = Depends(caller),
+                       medium: str = Body(..., embed=True),
+                       marks: list = Body(..., embed=True)) -> dict:
+    """Several marks at once, as when a whole book series is answered from the library.
+
+    Each of `marks` is what POST /feedback takes, less `medium`:
+    `itemKey`, `surface`, `opinion`, `had`, and optionally `title` and
+    `ifRevision`. All are checked before any is written (400 for the lot when
+    one is wrong); one sent with `ifRevision` and changed since elsewhere is
+    left alone and answered `changed: true` while the rest go through. The
+    answers come back as `marks`, in the order sent, each as POST /feedback
+    answers. One rebuild follows, behind the answer.
+    """
+    try:
+        answered = feedback.take_many(user, medium, marks)
+    except taste.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"version": config.API_VERSION, "medium": medium, "marks": answered}
 
 
 @router.put("/request-notices")

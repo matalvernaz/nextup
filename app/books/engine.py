@@ -237,6 +237,24 @@ def _engagement_weight(
     return progress + (1.0 - progress) * blend
 
 
+def _pull(item: dict, blend: float, user: "jellyfin.User | None",
+          mark: "marking.Mark | None") -> float:
+    """How hard one library book pulls as a seed, once anything said about it counts.
+
+    An answer about a book read -- liked it, didn't like it, not sure, which is
+    a mark with `had` -- is the listener saying what the book was worth, so it
+    decides on its own. A 1 to 10 rating from before and how much was played
+    here are what the engine goes on when nobody has said; taken as a floor
+    under the answer, they made "not sure" about a book once rated nine still
+    pull like a nine. Every other mark ("more like this" about a book not
+    read, "less like this") goes through the shared rule in `taste.weight`.
+    """
+    if mark is not None and mark.had:
+        return marking.weight(0.0, mark)
+    return marking.weight(
+        _seed_weight(item, blend, user) * _engagement_weight(item, blend, user), mark)
+
+
 def _played(item: dict) -> bool:
     return _listening_progress(item) > 0
 
@@ -1781,12 +1799,7 @@ def run(user: jellyfin.User, update_playlist: bool = True) -> dict:
     # "how many ratings exist".
     rating_count = sum(1 for i in library if _rating(i, user) is not None)
     blend = rating_blend(rating_count)
-    weights = {
-        i["Id"]: marking.weight(
-            _seed_weight(i, blend, user) * _engagement_weight(i, blend, user),
-            mark_of.get(i["Id"]))
-        for i in seeds
-    }
+    weights = {i["Id"]: _pull(i, blend, user, mark_of.get(i["Id"])) for i in seeds}
     # Seeds that are evidence only because somebody asked for more like them,
     # with nothing to say they have listened. See `had_taste` below.
     asked: set[str] = {
