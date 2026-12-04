@@ -101,6 +101,33 @@ def _position(value) -> str | None:
     return str(int(number)) if number == int(number) else str(number)
 
 
+def _number(position: str | None) -> float | None:
+    """A position `_position` gave as a number, or None for none or a span."""
+    if position is None:
+        return None
+    try:
+        number = float(position)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _span_keys(span: tuple[float, float], listed: set[float]) -> set[str]:
+    """The books an omnibus collects, as `_identity` names them.
+
+    Every whole-numbered position in the span, whether or not the listing has
+    a row for it, and a half-numbered end the listing sells on its own: the
+    novella at 3.5 in "1-3.5". Not a half-numbered book inside the span:
+    nothing says whether "Books 1-3" holds the novella at 2.5, and counting it
+    would ask for an omnibus of three books already here for a novella it most
+    likely leaves out. Nor an end with no row of its own, which nothing here
+    could ever answer: the library has no place for a half-numbered book, so
+    only a row's title can say it is here.
+    """
+    books = engine.span_books(span) | {end for end in span if end in listed}
+    return {_identity(_position(book), "") for book in books}
+
+
 def _row_position(row: dict, series_asin: str) -> str | None:
     """The position Audible files this row at, within the series asked about.
 
@@ -766,7 +793,27 @@ def plan(user: jellyfin.User, name: str, anchor_item_id: str | None = None,
         if candidate["owned"]:
             owned_keys.add(candidate["key"])
         candidates.append(candidate)
+    # An omnibus is filed at a span of the series ("1-3") and is not a book of
+    # its own: it is the books it collects. Read as text, the span was a key no
+    # book matched, so "Ether Collapse Omnibus, Books 1-3" was asked for as the
+    # only gap in a series whose books 1 to 5 were all here (2026-12-03).
+    listed = {number for c in candidates
+              if (number := _number(c["position"])) is not None}
+    spans = {c["key"]: _span_keys(span, listed) for c in candidates
+             if (span := engine.series_span(c["position"])) is not None}
+    # Holding the omnibus is holding each of its books, so none of them is a
+    # gap to ask for again one at a time.
+    for candidate in candidates:
+        if candidate["key"] in spans and (candidate["owned"] or candidate["key"] in owned_keys):
+            owned_keys |= spans[candidate["key"]]
     ordered_keys = {c["key"] for c in candidates if c["ordered"]}
+    # An omnibus already on its way brings the books it collects, so none of
+    # them is a gap to ask for one at a time either. Not where every one of
+    # them is here: then the order is the redundant thing.
+    for candidate in candidates:
+        books = spans.get(candidate["key"])
+        if books is not None and candidate["key"] in ordered_keys and not books <= owned_keys:
+            ordered_keys |= books - owned_keys
     hidden_keys = {c["key"] for c in candidates if c["hidden"]}
     # One recording for the whole series. Decided before any gap is filled,
     # because it is the library's copies that say which one this is.
@@ -780,9 +827,13 @@ def plan(user: jellyfin.User, name: str, anchor_item_id: str | None = None,
     # Every listing of each missing book, in the order Audible lists them,
     # chosen between once they are all in hand.
     gaps: dict[str, list[dict]] = {}
+    # Each omnibus waits until every book it collects has its answer.
+    omnibuses: list[dict] = []
     for candidate in candidates:
         key = candidate["key"]
-        if candidate["owned"] or key in owned_keys:
+        if key in spans:
+            omnibuses.append(candidate)
+        elif candidate["owned"] or key in owned_keys:
             if not any(row["key"] == key for row in have):
                 have.append(candidate)
         elif candidate["notOut"]:
@@ -814,6 +865,81 @@ def plan(user: jellyfin.User, name: str, anchor_item_id: str | None = None,
             # holds as a dramatization. Not asked for, and said so. A book
             # whose own recording is announced is not out yet instead.
             other_version.append(editions[0])
+    # Now each omnibus. One is asked for only where it is the one way to get a
+    # book it collects: where every book in it is here, on its way, being asked
+    # for one at a time, hidden, or announced on its own, it would only acquire
+    # some of them twice. Matt (2026-12-03): not when he already has every book
+    # it would cover. Those are `covered`, which nothing asks for or counts as
+    # a book. Here is the library's word as well as the listing's: a book the
+    # library holds at a place Audible has no row for is still here. And on
+    # its way is every book an omnibus on order brings, listed alone or not.
+    answered = (owned_keys | ordered_keys
+                | {c["key"] for c in on_order + missing + left_out + not_out})
+    covered: list[dict] = []
+    omnibus_gaps: dict[str, list[dict]] = {}
+    for candidate in omnibuses:
+        key = candidate["key"]
+        books = spans[key]
+        if candidate["owned"] or key in owned_keys:
+            # Held, and counted as the books it collects (`_distinct_books`),
+            # whether or not Audible also lists them one at a time.
+            candidate["collects"] = sorted(books)
+            if not any(row["key"] == key for row in have):
+                have.append(candidate)
+        elif books <= owned_keys:
+            # Every book in it is here, so an order for it is the redundant
+            # thing and is not reported as on its way.
+            covered.append(candidate)
+        elif candidate["ordered"] or key in ordered_keys:
+            # On its way, counted as the books it brings that are not here.
+            candidate["collects"] = sorted(books - owned_keys)
+            if not any(row["key"] == key for row in on_order):
+                on_order.append(candidate)
+        elif books <= answered:
+            covered.append(candidate)
+        elif candidate["notOut"]:
+            if _compatible(candidate["version"], wanted):
+                not_out.append(candidate)
+        elif candidate["hidden"] or key in hidden_keys:
+            left_out.append(candidate)
+        else:
+            omnibus_gaps.setdefault(key, []).append(candidate)
+    not_out_keys = {c["key"] for c in not_out}
+    answered_before_picks = set(answered)
+    picked: dict[str, dict] = {}
+    pending = dict(omnibus_gaps)
+    while pending:
+        # Two omnibuses can bring the same book, and one is enough. The one
+        # bringing the most books nothing else answers goes first, and one
+        # that then brings none is not asked for: only one of "1-3" and "2-4"
+        # around a book 3 sold only inside them, and "1-6" alone where books 3
+        # and 6 are. A book Audible also sells alone is still asked for alone,
+        # even inside an omnibus asked for: one book on its own is far likelier
+        # to be found than an omnibus, and the omnibus is asked for only for
+        # the book sold nowhere else.
+        key = max(pending, key=lambda span_key: len(spans[span_key] - answered))
+        editions = pending.pop(key)
+        if spans[key] <= answered:
+            covered.extend(editions)
+            continue
+        chosen = _choose(editions, wanted, coverage)
+        if chosen is not None:
+            picked[key] = chosen
+            answered |= spans[key]
+        elif key not in not_out_keys:
+            other_version.append(editions[0])
+    # A later pick can make an earlier one redundant: "3-7" first, for the
+    # five books it brings, then "1-4" and "5-8", which bring all eight
+    # between them. Each pick the others already answer is dropped.
+    for key in list(picked):
+        answered_by_others = set(answered_before_picks)
+        for other in picked:
+            if other != key:
+                answered_by_others |= spans[other]
+        if spans[key] <= answered_by_others:
+            covered.extend(omnibus_gaps[key])
+            del picked[key]
+    missing.extend(picked.values())
     # Nor is a book being asked for, or already on its way, also one that is
     # not out yet because the other marketplace still shows a placeholder for
     # it. One book, one answer.
@@ -824,10 +950,11 @@ def plan(user: jellyfin.User, name: str, anchor_item_id: str | None = None,
 
     log.info("series plan user=%s series=%r asin=%s region=%s listed=%d have=%d "
              "on_order=%d hidden=%d not_out=%d missing=%d other_version=%d "
-             "dramatized=%s abridged=%s language=%s readers=%s", user.key, name,
-             series_asin, region, len(seen), len(have), len(on_order),
-             len(left_out), len(not_out), len(missing), len(other_version),
-             wanted.dramatized, wanted.abridged, wanted.language,
+             "covered=%d dramatized=%s abridged=%s language=%s readers=%s",
+             user.key, name, series_asin, region, len(seen), len(have),
+             len(on_order), len(left_out), len(not_out), len(missing),
+             len(other_version), len(covered), wanted.dramatized,
+             wanted.abridged, wanted.language,
              ",".join(sorted(wanted.narrators)) or "-")
     return {
         "series": name,
@@ -844,6 +971,8 @@ def plan(user: jellyfin.User, name: str, anchor_item_id: str | None = None,
         "missing": missing,
         "otherVersion": other_version,
         "otherVersionReason": other_reason,
+        # An omnibus of books accounted for one at a time. Never asked for.
+        "covered": covered,
         "rows": {_text(row.get("asin")).upper(): row
                  for row in rows if isinstance(row, dict)},
     }
@@ -924,8 +1053,8 @@ def search_rows(user: jellyfin.User, query: str) -> list[dict]:
 
 def _search_row(planned: dict) -> dict:
     """One planned series, in the recommendation screen's row shape."""
-    have = len(planned.get("have") or ())
-    on_order = len(planned.get("onOrder") or ())
+    have = _distinct_books(planned.get("have") or [])
+    on_order = _distinct_books(planned.get("onOrder") or [])
     missing = len(planned.get("missing") or ())
     other_version = len(planned.get("otherVersion") or ())
     return {
@@ -1092,13 +1221,15 @@ def published_keys(planned: dict) -> list[str]:
     new book, which is what following a series is for.
     """
     return sorted({book["key"] for group in ("have", "onOrder", "leftOut",
-                                             "missing", "otherVersion")
+                                             "missing", "otherVersion", "covered")
                    for book in planned.get(group) or []})
 
 
 def _distinct_books(candidates: list[dict]) -> int:
-    """Books, counting the two editions Audible lists of one book once."""
-    return len({c["key"] for c in candidates})
+    """Books, counting the two editions Audible lists of one book once, and an
+    omnibus held or on its way as the books it brings: an omnibus of three is
+    three books whether or not Audible also lists them one at a time."""
+    return len({book for c in candidates for book in (c.get("collects") or [c["key"]])})
 
 
 def _named(titles: list[str]) -> str:

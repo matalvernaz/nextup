@@ -520,6 +520,11 @@ class TitleIndex(defaultdict):
         #: One-word head -> authors, for books whose subtitle only describes
         #: them. Read by `_already_owned` alone: see `_owned_index`.
         self.word_heads: dict[str, set[str]] = defaultdict(set)
+        #: Series name -> position -> the authors of the book held there, for
+        #: telling an omnibus of books already here. See
+        #: `_collects_only_held_books`.
+        self.series_positions: dict[str, dict[float, set[str]]] = defaultdict(
+            lambda: defaultdict(set))
 
 
 def _head_and_tail(title: str) -> tuple[str, str] | None:
@@ -631,6 +636,9 @@ def _owned_index(library: list[dict]) -> tuple[set[str], dict[str, set[str]]]:
             by_title.fulls.add(_norm(name))
         if series := _norm(item.get("SeriesName") or ""):
             by_title.series_names.add(series)
+            position = _series_position(item)
+            if position is not None:
+                by_title.series_positions[series][position] |= authors
         split = _head_and_tail(name)
         if split is not None and split[0]:
             by_title.tails[split[0]].add(split[1])
@@ -696,6 +704,14 @@ def _already_owned(cand: dict, asins: set[str], by_title: dict[str, set[str]]) -
         owners = by_title[key]
         if not owners or (cand_authors & owners):
             return True
+    # An omnibus of books the library already holds every one of. Audible
+    # files one at a span of its series ("1-3"), so neither its id nor its
+    # title is here even when all of its books are: "Artorian's Archives
+    # Omnibus: Books 1-3" was the first suggestion on a shelf whose library
+    # held books 1 to 9 (2026-12-03). Matt does not want one suggested when he
+    # already has every book it would cover.
+    if _collects_only_held_books(cand, by_title):
+        return True
     # A one-word title the library holds under a longer, descriptive name, by
     # the same author. The whole title only: a candidate's own one-word head
     # could be any book of the series.
@@ -744,6 +760,87 @@ def _series_position(item: dict) -> float | None:
     except (TypeError, ValueError):
         return None
     return position if position > 0 and math.isfinite(position) else None
+
+
+#: The position Audible files an omnibus at: the first and last book it
+#: collects. Every range among this server's cached catalogue rows on
+#: 2026-12-03 was one of two shapes, "1-3" (201 rows) and "1-3.5" (15). The
+#: dashes a typist might use are read as well.
+_SPAN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*$")
+
+#: The most books a span is taken to collect. A span is turned into the set of
+#: its books, and catalogue rows are checked by nobody: "1-1000000000" would
+#: be a billion of them. A longer span is read as no span at all.
+MAX_SPAN_BOOKS = 1000
+
+
+def series_span(position) -> tuple[float, float] | None:
+    """The first and last series position an omnibus collects, or None when
+    `position` names one book.
+
+    A span is not a number, so everything that compares positions as numbers
+    reads one as no position at all, and everything that compares them as text
+    reads it as a book of its own: "Ether Collapse Omnibus, Books 1-3" was
+    asked for as the one book missing from a series whose books 1 to 5 were all
+    here (2026-12-03).
+    """
+    if not isinstance(position, str):
+        return None
+    match = _SPAN.match(position)
+    if match is None:
+        return None
+    first = float(match.group(1))
+    last = float(match.group(2))
+    if not (math.isfinite(first) and math.isfinite(last)) or first < 0 or last <= first:
+        return None
+    if math.floor(last) - math.ceil(first) + 1 > MAX_SPAN_BOOKS:
+        return None
+    return first, last
+
+
+def span_books(span: tuple[float, float]) -> set[float]:
+    """The whole-numbered books a span collects: 1, 2 and 3 for "1-3.5".
+
+    A half-numbered book at the end of a span, a novella at "3.5", is left out
+    because nothing here can say whether the library holds it: Jellyfin keeps a
+    book's place in its series as a whole number. A series listing can, and
+    `series.plan` counts it from the listing.
+    """
+    first, last = span
+    return {float(number) for number in range(math.ceil(first), math.floor(last) + 1)}
+
+
+def _collects_only_held_books(cand: dict, by_title) -> bool:
+    """Whether a catalogue row is an omnibus whose every book the library holds.
+
+    Held means filed under the same series at that position, by an author the
+    row names, as a title match is: two authors can each write a series called
+    "Underworld". A library book with no author at all is taken at its
+    position, the same exception the title match makes.
+    """
+    span = series_span(cand.get("series_position"))
+    if span is None:
+        return False
+    books = span_books(span)
+    if not books:
+        return False
+    series = cand.get("series")
+    if not isinstance(series, str) or not series.strip():
+        return False
+    held = getattr(by_title, "series_positions", None)
+    if not held:
+        return False
+    positions = held.get(_norm(series))
+    if not positions:
+        return False
+    cand_authors = {_norm_author(a) for a in cand.get("authors") or [] if isinstance(a, str)}
+    for book in books:
+        if book not in positions:
+            return False
+        authors = positions[book]
+        if authors and not (cand_authors & authors):
+            return False
+    return True
 
 
 def _numbered_series(

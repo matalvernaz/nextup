@@ -39,7 +39,8 @@ adapter.book_search.search = lambda user, query: (
 def search_series(user, query):
     searches.append(("book", "series", query))
     return [{"series": "The Archive", "catalogueName": "The Archive",
-             "have": [{}], "onOrder": [], "missing": [{}, {}]}]
+             "have": [{"key": "#1"}], "onOrder": [],
+             "missing": [{"key": "#2"}, {"key": "#3"}]}]
 
 
 series.plans_for = search_series
