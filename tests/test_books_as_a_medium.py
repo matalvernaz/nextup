@@ -71,8 +71,9 @@ check.equal(hits[0].get("requested"), True,
 # and this one is empty.
 adapter.book_series.shelves.series_index = lambda user: ((set(), {}), {})
 adapter.book_series.plan = lambda user, name, **_: {
-    "series": "A Series", "have": [{}, {}, {}], "onOrder": [{}],
-    "missing": [{"title": "Book Four"}, {"title": "Book Five"}],
+    "series": "A Series", "have": [{"key": "#1"}, {"key": "#2"}, {"key": "#3"}],
+    "onOrder": [{"key": "#4"}],
+    "missing": [{"key": "#5", "title": "Book Four"}, {"key": "#6", "title": "Book Five"}],
 }
 series_hits = wants.search("a series", media.BOOK, "series", USER)
 check.equal(len(series_hits), 1, "a series search answers with one row")

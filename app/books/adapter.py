@@ -74,8 +74,8 @@ def _series_hit(planned: dict, query: str) -> dict:
     # TypeError for every series that actually had a gap -- which is to say,
     # in the only case it exists for.
     missing = len(planned.get("missing") or ())
-    have = len(planned.get("have") or ())
-    on_order = len(planned.get("onOrder") or ())
+    have = book_series._distinct_books(planned.get("have") or [])
+    on_order = book_series._distinct_books(planned.get("onOrder") or [])
     other_version = len(planned.get("otherVersion") or ())
     return {
         "medium": "book",
