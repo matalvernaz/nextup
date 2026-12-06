@@ -11,6 +11,7 @@ Two things here are load-bearing:
   on a title instead would reintroduce a whole class of near-miss that exact
   ids simply do not have.
 """
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -413,20 +414,48 @@ def owned_index() -> Owned:
 #: of them thirty-three of them.
 SPECIALS_SEASON = 0
 
+#: The most episodes one file is believed to hold. Two is a double-length
+#: finale and three is a cartoon's three shorts; those are the only lengths in
+#: the library this was measured on (105 such files across 10 of 89 series). A
+#: span far past that is a file name read wrong, and believing it would count
+#: episodes that are not here and close a request early, so such a file counts
+#: as the one episode it certainly is.
+MOST_EPISODES_IN_ONE_FILE = 10
+
+#: How long a series' count of episodes sharing a file is kept while its two
+#: totals stand still. The totals are the cheap test for a change and catch
+#: nearly every one; this covers the one they cannot see, a single episode
+#: replaced by a file that also holds the next.
+_SHARED_FILES_SECONDS = 3600
+
+# Per series item: the two totals the listing was read against, the episodes
+# found beyond one a file, and when that stops being believed. One listing
+# serves every reader, and the network read never holds the lock.
+_shared_files: dict[str, tuple[int, int, int, float]] = {}
+_shared_files_guard = threading.Lock()
+
 
 def episode_count(item_id: str) -> int | None:
     """Aired-season episodes of one series in the library, or None if unknown.
 
-    Specials are left out on purpose, and that is the whole subtlety here. This
+    Specials are left out on purpose, and that is half the subtlety here. This
     number is only ever compared with Sonarr's aired total, which counts no
     specials at all -- so counting them made a request for a series with a
     special in the library close before the episodes somebody asked for had
     arrived.
 
-    `limit=0` with the total requested makes each of these a fifty-byte answer
-    -- the count is the whole point and none of the episodes are wanted. Two
-    of them rather than one listing of the whole series: the listing is 109 kB
-    against 100 bytes for the pair, measured on a 154-episode series.
+    The other half is a file that holds more than one episode. Jellyfin lists
+    it as one item running from `IndexNumber` to `IndexNumberEnd`, and Sonarr
+    counts every episode in it. Counting items made a series fall short of a
+    total it had reached: Friends, all 236 episodes here in 234 files, waited
+    for two months as "234 of 236", and Dexter's Laboratory, three shorts to a
+    file, read "81 of 220" with 213 in the library (2026-12-06).
+
+    `limit=0` with the total requested makes each of the two totals a
+    fifty-byte answer. The episodes themselves are listed only when a total
+    has moved since the last listing, or that listing is an hour old: the
+    listing is 109 kB against 100 bytes for the pair, measured on a
+    154-episode series.
 
     None means Jellyfin could not be asked, which is not the same as zero and
     must not be read as one: zero closes nothing but says the series has not
@@ -443,7 +472,77 @@ def episode_count(item_id: str) -> int | None:
         # honest answer is that the count is unknown. Returning the total
         # would be the very over-count this exists to stop.
         return None
-    return max(0, total - specials)
+    files = max(0, total - specials)
+    if not files:
+        # No aired-season file, so none that could hold two episodes.
+        return 0
+    shared = _episodes_sharing_a_file(item_id, total, specials)
+    if shared is None:
+        # The files are counted and how many episodes they hold is not. The
+        # file count alone is the under-count this exists to stop, and a
+        # number that is known to be wrong is worse than none.
+        return None
+    return files + shared
+
+
+def _episodes_sharing_a_file(item_id: str, total: int,
+                             specials: int) -> int | None:
+    """How many aired-season episodes of one series are in a file with an earlier one.
+
+    What has to be added to the count of files to get the count of episodes:
+    one for a file of two, two for a file of three. Kept for as long as both
+    totals read the same, up to `_SHARED_FILES_SECONDS`. None where the
+    episodes could not be listed.
+    """
+    now = time.monotonic()
+    with _shared_files_guard:
+        kept = _shared_files.get(item_id)
+    if kept is not None and kept[:2] == (total, specials) and now < kept[3]:
+        return kept[2]
+    try:
+        with _client() as c:
+            episodes = _all_items(c, {
+                "parentId": item_id,
+                "includeItemTypes": "Episode",
+                "recursive": "true",
+                "enableImages": "false",
+                "enableUserData": "false",
+                "limit": _PAGE,
+            })
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("episode listing failed for %s (%s)", item_id, exc)
+        return None
+    shared = 0
+    for episode in episodes:
+        if not isinstance(episode, dict):
+            continue
+        if episode.get("ParentIndexNumber") == SPECIALS_SEASON:
+            # A special is discounted whole, however many it holds.
+            continue
+        shared += _episodes_in_file(episode) - 1
+    if len(episodes) == total:
+        with _shared_files_guard:
+            _shared_files[item_id] = (total, specials, shared,
+                                      now + _SHARED_FILES_SECONDS)
+    # Otherwise the library moved between the total and the listing. This
+    # answer is the best there is, and the next read lists again.
+    log.info("episodes series=%s files=%d specials=%d sharing a file=%d",
+             item_id, max(0, total - specials), specials, shared)
+    return shared
+
+
+def _episodes_in_file(episode: dict) -> int:
+    """How many episodes one library item stands for: one, or the span its file covers."""
+    first = episode.get("IndexNumber")
+    last = episode.get("IndexNumberEnd")
+    if not isinstance(first, int) or not isinstance(last, int):
+        # An ordinary episode carries no `IndexNumberEnd` at all.
+        return 1
+    held = last - first + 1
+    if held < 1 or held > MOST_EPISODES_IN_ONE_FILE:
+        return 1
+    return held
+
 
 
 def _episode_total(item_id: str) -> int | None:
