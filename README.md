@@ -447,6 +447,10 @@ merged into this one had a suite that deferred to the surrounding
 environment's database path, and inside the live container that was the live
 database.
 
+The [offline audiobook box set examples](docs/BOX_SETS.md) show how to
+compare a publisher's list of recordings with individual editions, using
+fictional data and the Python standard library.
+
 ## Licence
 
 MIT.
