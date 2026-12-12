@@ -138,6 +138,8 @@ CATALOGUE["Saga"] = [book("SA", 1), book("SA", 2), book("SA", 3), book("SA", 4, 
 outcome = series.want_series(READER, "Saga", "anchor-1", over_limit=True, follow=True)
 check.equal([b["asin"] for b in outcome["requested"]], ["SA01", "SA02", "SA03"],
             "the three books that are out are asked for")
+check.equal(store.get(READER.key, media.BOOK, "SA01")["direct_book_request_id"], "",
+            "a series ask is not a direct submission of its first book")
 check.equal(outcome["following"], True, "and the series is followed")
 check.that(outcome["message"].endswith(series.FOLLOWING_SENTENCE),
            f"which the answer says: {outcome['message']!r}")
@@ -168,6 +170,7 @@ check.equal([(a["asin"], a["state"]) for a in asked or []], [("SA04", "on_its_wa
             "the day the fourth book is out, it is asked for")
 check.equal(added[-1], "SA04", "handed to Listenarr")
 request = store.get(READER.key, media.BOOK, "SA04")
+check.equal(request["direct_book_request_id"], "", "a follow has no direct receipt")
 check.equal((request["cost"], request["allowance"]), (1, ""),
             "charged to the reader's allowance like any ask")
 check.equal(follow_of(READER, "Saga")["known"], ["#1", "#2", "#3", "#4"],

@@ -133,7 +133,8 @@ def _as_hit(row: dict) -> dict:
 
 
 def want(user: jellyfin.User, item_key: str, unit: str, hit: dict,
-         over_limit: bool = False, approved: bool = False) -> tuple[str, str]:
+         over_limit: bool = False, approved: bool = False, *,
+         direct_book: bool = False) -> tuple[str, str]:
     """Ask for one book, or for the rest of one series.
 
     `over_limit` and `approved` as on the shared path. A book series held for
@@ -154,6 +155,8 @@ def want(user: jellyfin.User, item_key: str, unit: str, hit: dict,
         extra["over_limit"] = True
     if approved:
         extra["approved"] = True
+    elif direct_book and unit == "book":
+        extra["direct_book"] = True
     try:
         state, message = wants.want(user, item_key, hit.get("title", ""),
                                     **extra)

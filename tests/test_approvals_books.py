@@ -65,7 +65,7 @@ check.raises(book_wants.AllowanceExhausted,
              "a third book without saying so is refused, as before")
 state, message = book_wants.want(READER, "B03", "Title B03",
                                  metadata={"asin": "B03", "region": "us"},
-                                 over_limit=True)
+                                 over_limit=True, direct_book=True)
 settle_notices()
 check.equal(state, held.WAITING_FOR_APPROVAL, "past the limit a book waits")
 check.that("past today's limit for books" in message and "Matt" in message,
@@ -79,6 +79,7 @@ check.equal(answer["approvedFor"], ["Reader"], "approving it is for the reader")
 check.equal(added[-1], ("B03", {"asin": "B03", "region": "us"}),
             "and hands Listenarr the book with the listing it was asked from")
 row = store.get(READER.key, media.BOOK, "B03")
+check.equal(row["direct_book_request_id"], "", "an approval is a deferred submission")
 check.equal((row["cost"], row["allowance"]), (0, store.APPROVED_POOL),
             "recorded free, under its own pool")
 check.equal(book_wants.allowance(READER), 0,

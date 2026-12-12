@@ -61,6 +61,25 @@ assumed.
   duration, per recording and for the whole set. Matching lengths alone prove
   nothing about missing material.
 
+## How Nextup records a direct request
+
+The service records a private ID when an authenticated single-book submission
+creates a new request. This identifies one submission through the API or a web
+form. It cannot establish that a person clicked a button. The offline examples
+still use fictional receipts and never read these IDs.
+
+Browser forms need a verified session or trusted proxy identity and evidence
+of the page origin. Proxied installations also need `PAGES_URL` set to the
+browser address. A fallback account or missing origin evidence can still
+submit a request under the existing rules, but no ID is recorded. The token
+API needs no browser headers.
+
+Existing rows, imports, series expansions, follows and requests admitted later
+from a hold have no such proof. Repeating a request leaves its original
+record unchanged. Canceling and submitting again creates a different request.
+An ID captured before cancellation cannot identify the new request, even if
+the timestamps are identical. These IDs alone never authorize a search.
+
 ## Simulated playback
 
 The tests can supply a new pass ID and fictional observations from that pass.

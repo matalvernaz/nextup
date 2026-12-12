@@ -19,6 +19,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from . import config, logs
 
@@ -666,7 +667,10 @@ _LATER_COLUMNS = (("authors", "TEXT NOT NULL DEFAULT ''"),
                   # 1 while `cost` is a hold: an imported album or artist is
                   # charged an estimate until buskarr has said how many songs
                   # it added, and then that number. 0 on everything else.
-                  ("provisional", "INTEGER NOT NULL DEFAULT 0"))
+                  ("provisional", "INTEGER NOT NULL DEFAULT 0"),
+                  # Only an authenticated, individual book submission can
+                  # supply this evidence. Never infer it for existing rows.
+                  ("direct_book_request_id", "TEXT NOT NULL DEFAULT ''"))
 
 #: The `allowance` of a request that came from an imported list.
 IMPORT_POOL = "import"
@@ -772,8 +776,12 @@ def rekey_users(name_to_id: dict[str, str]) -> int:
                 # OR REPLACE rather than a plain UPDATE: `shelves` is keyed on
                 # user_key alone, so an account that already has an id-keyed
                 # row would otherwise fail the whole migration on a conflict.
+                # A direct request belongs to the account that submitted it.
+                assignment = "user_key=?"
+                if table == "requests" and key != item_id:
+                    assignment += ", direct_book_request_id=''"
                 cur = conn.execute(
-                    f"UPDATE OR REPLACE {table} SET user_key=? WHERE user_key=?",
+                    f"UPDATE OR REPLACE {table} SET {assignment} WHERE user_key=?",
                     (item_id, key))
                 moved += cur.rowcount
         for key in sorted(unmatched):
@@ -789,7 +797,7 @@ def record(user_key: str, medium: str, item_key: str, unit: str,
            title: str, year: str, cost: int, backend_id: str,
            authors: str = "", seasons: str = "", image_url: str = "",
            overview: str = "", allowance: str = "",
-           provisional: bool = False) -> bool:
+           provisional: bool = False, *, direct_book: bool = False) -> bool:
     """Write down that this account asked for this thing. True when it is new.
 
     An existing row is left alone rather than refreshed. Asking twice must not
@@ -798,17 +806,23 @@ def record(user_key: str, medium: str, item_key: str, unit: str,
     nor spend a second day's allowance on the same thing.
 
     `provisional` says `cost` is a hold, to be replaced by `settle_charge`.
+    `direct_book` comes from the submission path, never the submitted data.
+    The ID survives a repeat and goes away with the row on cancellation.
     """
+    direct_id = ""
+    if (direct_book is True and medium == unit == "book" and not provisional
+            and not allowance and user_key.strip() and item_key.strip()):
+        direct_id = uuid4().hex
     with db() as conn:
         cur = conn.execute(
             "INSERT INTO requests (user_key, medium, item_key, unit, title, "
             "year, cost, backend_id, authors, seasons, image_url, overview, "
-            "allowance, provisional, requested_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "allowance, provisional, requested_at, direct_book_request_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT (user_key, medium, item_key) DO NOTHING",
             (user_key, medium, item_key, unit, title, year, cost, backend_id,
              authors, seasons, image_url, overview[:MAX_OVERVIEW_LENGTH],
-             allowance, int(provisional), time.time()))
+             allowance, int(provisional), time.time(), direct_id))
     return cur.rowcount > 0
 
 

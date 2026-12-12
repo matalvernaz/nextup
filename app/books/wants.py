@@ -69,6 +69,8 @@ def want(
     over_limit: bool = False,
     approved: bool = False,
     detail: str = "",
+    *,
+    direct_book: bool = False,
 ) -> tuple[str, str]:
     """Ask for one book. Returns (state, message). Raises Denied if refused.
 
@@ -87,6 +89,9 @@ def want(
     `detail` is how a keyholder's notice describes a book held past the limit,
     when "a book" would mislead: one asked for because it came out in a series
     the person follows was not tapped by them today.
+
+    `direct_book` applies to this submission only. A hold, approval replay
+    or another account riding along cannot inherit it.
     """
     # Same reason as the shared path: the duplicate check, the allowance check,
     # the Listenarr add and the ledger write are four steps with three
@@ -102,11 +107,11 @@ def want(
     with store.key_lock(user.key, store.MEDIUM):
         with store.key_lock("item", store.MEDIUM, asin):
             return _admit(user, asin, title, recommendation_id, metadata,
-                          over_limit, approved, detail)
+                          over_limit, approved, detail, direct_book=direct_book)
 
 
 def _admit(user, asin, title, recommendation_id, metadata,
-           over_limit=False, approved=False, detail=""):
+           over_limit=False, approved=False, detail="", *, direct_book=False):
     """The guarded half of `want`. Never called without its lock held."""
     already = _request_row(user.key, asin)
     if already is not None:
@@ -183,7 +188,7 @@ def _admit(user, asin, title, recommendation_id, metadata,
     # arrival check has to recognise it.
     recorded_title = result.title or title
     store.record_request(user.key, asin, recorded_title, result.authors,
-                         cost=cost, allowance=pool)
+                         cost=cost, allowance=pool, direct_book=direct_book and not approved)
     # Their own held ask, if any, is answered now: the approved one, or one
     # declined earlier and asked for again within the allowance.
     ledger.drop_held(user.key, store.MEDIUM, asin)

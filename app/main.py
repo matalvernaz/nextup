@@ -191,14 +191,19 @@ def viewer(request: Request) -> jellyfin.User:
     own port -- which the shipped compose publishes -- believing it by default
     let any caller name themselves an administrator.
     """
+    return _viewer_identity(request)[0]
+
+
+def _viewer_identity(request: Request) -> tuple[jellyfin.User, str]:
+    """Keep the identity source from the same lookup that resolved the user."""
     name = ((request.headers.get(config.AUTH_USER_HEADER) or "").strip()
             if config.TRUST_PROXY_AUTH_HEADER else "")
     if name:
-        return jellyfin.user(name)
+        return jellyfin.user(name), "proxy"
     token = sessions.read(request.cookies.get(sessions.COOKIE_NAME))
     if token:
         try:
-            return jellyfin.user_from_token(token)
+            return jellyfin.user_from_token(token), "session"
         except jellyfin.TokenRejected:
             # The cookie verified but Jellyfin has since revoked the token
             # inside it. Signing out is the honest answer; carrying on to the
@@ -206,7 +211,64 @@ def viewer(request: Request) -> jellyfin.User:
             # whoever's session had just expired.
             log.info("a session's Jellyfin token is no longer accepted")
             raise LookupError("Your session has expired. Please sign in again.")
-    return jellyfin.user(config.JELLYFIN_USER or None)
+    return jellyfin.user(config.JELLYFIN_USER or None), "fallback"
+
+
+def _page_origin(value: str, *, bare: bool = False) -> tuple[str, str, int] | None:
+    """Compare scheme, hostname and effective port. Origin has no path."""
+    if not value or not value.isprintable() or any(c in value for c in " ,\\#"):
+        return None
+    try:
+        url = urlsplit(value)
+        # Some Python versions ignore text after a bracketed host when
+        # reading hostname. Only an optional port may follow the bracket.
+        if (("[" in url.netloc or "]" in url.netloc)
+                and not re.fullmatch(r"\[[^\[\]]+\](?::[0-9]+)?", url.netloc)):
+            return None
+        if (url.scheme not in ("http", "https") or not url.hostname
+                or url.username is not None or url.netloc.endswith(":")
+                or url.port == 0 or (bare and (url.path or "?" in value))):
+            return None
+        return url.scheme, url.hostname, url.port or (443 if url.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def _direct_book_form(request: Request, source: str) -> bool:
+    """A form can be admitted without proving an authenticated same-origin ask."""
+    if source not in ("proxy", "session"):
+        return False
+    headers = request.headers
+    forwarded = ("x-forwarded-host", "x-forwarded-proto", "x-forwarded-port")
+    fields = ("host", "origin", "referer", *forwarded)
+    if any(len(headers.getlist(name)) > 1 for name in fields) or "forwarded" in headers:
+        return False
+    if source == "proxy" and len(headers.getlist(config.AUTH_USER_HEADER)) != 1:
+        return False
+    if not config.PAGES_URL:
+        if source != "session" or any(h in headers for h in (*forwarded, "x-forwarded-for")):
+            return False
+    # A trusted proxy can terminate TLS. Its transport headers still have
+    # to agree with the configured pages origin and the destination Host.
+    scheme = request.url.scheme
+    if config.PAGES_URL and config.TRUST_PROXY_AUTH_HEADER:
+        scheme = headers.get("x-forwarded-proto", scheme)
+    target = _page_origin(f"{scheme}://{headers.get('host', '')}", bare=True)
+    if not target or (config.PAGES_URL and _page_origin(config.PAGES_URL) != target):
+        return False
+    if ("x-forwarded-host" in headers
+            and _page_origin(f"{scheme}://{headers['x-forwarded-host']}", bare=True) != target):
+        return False
+    if (headers.get("x-forwarded-proto", scheme) != target[0]
+            or headers.get("x-forwarded-port", str(target[2])) != str(target[2])):
+        return False
+    # Only use Referer alone when Origin was omitted. If both were supplied
+    # they must agree, including on non-default ports.
+    if "origin" in headers and _page_origin(headers["origin"], bare=True) != target:
+        return False
+    if "referer" in headers:
+        return _page_origin(headers["referer"]) == target
+    return "origin" in headers
 
 
 def _signin_page(request: Request, detail: str = "", status: int = 200,
@@ -1018,7 +1080,7 @@ def post_want(request: Request, medium: str = Form(...),
     from the top.
     """
     try:
-        user = viewer(request)
+        user, source_of_identity = _viewer_identity(request)
     except LookupError as exc:
         return _back(medium, f"Nextup could not work out who you are. {exc}")
     hit = {"title": title, "year": year, "artist": artist,
@@ -1039,6 +1101,8 @@ def post_want(request: Request, medium: str = Form(...),
     try:
         _, message = wants.want(
             user, medium, item_key, unit, hit,
+            direct_book=(medium == media.BOOK and unit in ("", "book")
+                         and _direct_book_form(request, source_of_identity)),
             # The page shows a waiting request, so past the allowance an ask
             # waits for a keyholder where the server allows it.
             over_limit=True)
@@ -1460,11 +1524,12 @@ def _when(run) -> str:
 def post_book_want(request: Request, asin: str = Form(...),
                    title: str = Form("")):
     try:
-        user = viewer(request)
+        user, source = _viewer_identity(request)
     except LookupError as exc:
         return _back_to_books(f"Nextup could not work out who you are. {exc}")
     try:
         _, message = wants.want(user, BOOK, asin, BOOK, {"title": title},
+                                direct_book=_direct_book_form(request, source),
                                 over_limit=True)
     except wants.Denied as denied:
         message = str(denied)

@@ -565,6 +565,7 @@ def post_want(user: jellyfin.User = Depends(caller),
     try:
         state, message = wants.want(user, medium, item_key, unit, hit,
                                     choice=choice, remember=remember,
+                                    direct_book=medium == media.BOOK and unit in ("", "book"),
                                     over_limit=over_limit == OVER_LIMIT_REQUEST)
     except wants.Denied as denied:
         raise HTTPException(status_code=409, detail=str(denied)) from denied

@@ -514,8 +514,8 @@ APPROVAL_NOTIFY_TOKEN = _text("APPROVAL_NOTIFY_TOKEN")
 APPROVAL_NOTIFY_TIMEOUT_SECONDS = _int("APPROVAL_NOTIFY_TIMEOUT_SECONDS", 10)
 
 # Where the browser pages are reached, e.g. "https://nextup.example.com".
-# Optional; it is what a notice links to. Not PUBLIC_URL, which is where
-# clients reach the API at the Jellyfin origin and has no pages behind it.
+# Optional. Notices link here, and proxied book submissions need this
+# origin to be recorded as direct. PUBLIC_URL is for the API at Jellyfin.
 PAGES_URL = _text("PAGES_URL").rstrip("/")
 
 # How long an introspected access token is trusted without re-asking Jellyfin.

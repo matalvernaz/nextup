@@ -218,13 +218,14 @@ def want(user: jellyfin.User, medium: str, item_key: str, unit: str = "",
          hit: dict | None = None, choice: seasons.Seasons | None = None,
          remember: bool = False,
          imported: bool = False, over_limit: bool = False,
-         approved: bool = False) -> tuple[str, str]:
+         approved: bool = False, *, direct_book: bool = False) -> tuple[str, str]:
     """Ask for one thing. Returns (state, message). Raises Denied if refused.
 
     `imported` is a row of an imported list. Music charges those to the import
     allowance instead of the ordinary one, raises ImportLimitReached rather
     than a plain refusal when it is spent, and tells buskarr they came in
-    bulk. Every other medium treats an imported row like any other ask.
+    bulk. Other media charge their ordinary allowance. A repeat tap cannot
+    turn an outstanding import into a direct book submission.
 
     `over_limit` is a caller that can show somebody a waiting request: past
     the allowance, where the server holds asks, the ask waits for a keyholder
@@ -253,7 +254,8 @@ def want(user: jellyfin.User, medium: str, item_key: str, unit: str = "",
         # would be a second chance to get them wrong.
         try:
             return books.want(user, item_key, unit or "book", hit or {},
-                              over_limit=over_limit, approved=approved)
+                              over_limit=over_limit, approved=approved,
+                              direct_book=direct_book and not imported and not approved)
         except books.Denied as denied:
             # The adapter cannot import this module -- that is the cycle -- so
             # it raises its own refusal and this is where the two names meet.

@@ -1,4 +1,5 @@
 """Importing an audiobook-service database, against one built like the real one."""
+from contextlib import closing
 import sqlite3
 
 import harness
@@ -26,6 +27,7 @@ INSERT INTO requests VALUES
     ('u-matt', 'B0OLD', 'An Older Book', '["Somebody"]', 100, NULL),
     ('u-matt', 'B0DONE', 'A Finished One', NULL, 90, 95),
     ('u-kadija', 'B0HERS', 'Hers', '["Another"]', 80, NULL);
+ALTER TABLE requests ADD COLUMN direct_book_request_id TEXT DEFAULT '123456789abc4def8123456789abcdef';
 INSERT INTO dismissed VALUES ('u-matt', 'B0HIDDEN', 70);
 INSERT INTO sims VALUES ('B0OLD:RawSimilarities', '[]', 60);
 """)
@@ -39,7 +41,7 @@ old.close()
 check.equal(migrate_nextread.run(SOURCE, apply=False), 3,
             "a database still keyed on display names is refused")
 
-with sqlite3.connect(SOURCE) as conn:
+with closing(sqlite3.connect(SOURCE)) as conn, conn:
     conn.execute("INSERT INTO meta VALUES ('user_key_scheme', 'id')")
 
 # --- a dry run writes nothing ------------------------------------------------
@@ -53,6 +55,7 @@ check.equal(migrate_nextread.run(SOURCE, apply=True), 0, "the import succeeds")
 imported = store.get("u-matt", "book", "B0OLD")
 check.that(imported is not None, "an outstanding request came across")
 check.equal(imported["medium"], "book", "keyed on the medium it now needs")
+check.equal(imported["direct_book_request_id"], "", "no receipt imported from another ledger")
 check.equal(imported["title"], "An Older Book", "with its title")
 check.equal(imported["authors"], '["Somebody"]',
             "and its authors, which is what decides arrival when the ASIN "
@@ -83,6 +86,25 @@ with store.db() as conn:
 check.equal(migrate_nextread.run(SOURCE, apply=True), 0, "a second run works")
 check.equal(store.get("u-matt", "book", "B0OLD")["title"], "Renamed here",
             "and does not overwrite the row this service has been serving")
+
+store.record("u-matt", "book", "B0NEW", "book", "New", "", 1, "", direct_book=True)
+original = store.get("u-matt", "book", "B0NEW")["direct_book_request_id"]
+with closing(sqlite3.connect(SOURCE)) as conn, conn:
+    conn.execute("INSERT INTO requests (user_key, asin, title, requested_at) "
+                 "VALUES ('u-matt', 'B0NEW', 'Older', 23)")
+check.equal(migrate_nextread.run(SOURCE, apply=True), 0, "a previously direct request conflicts")
+check.that(original and store.get("u-matt", "book", "B0NEW")["direct_book_request_id"] == original,
+           "a conflict keeps the target's own receipt")
+
+# A Nextup-shaped source has item_key instead of the legacy asin column.
+with closing(sqlite3.connect(SOURCE)) as conn, conn:
+    conn.execute("ALTER TABLE requests RENAME COLUMN asin TO item_key")
+    conn.execute("ALTER TABLE requests ADD COLUMN medium TEXT DEFAULT 'book'")
+    conn.execute("ALTER TABLE requests ADD COLUMN unit TEXT DEFAULT 'book'")
+    conn.execute("INSERT INTO requests (user_key, item_key, title, requested_at) "
+                 "VALUES ('u-matt', 'B0OTHER', 'Other', 24)")
+check.equal(migrate_nextread.run(SOURCE, apply=True), 0, "a current-shaped table is skipped")
+check.that(store.get("u-matt", "book", "B0OTHER") is None, "no whole ledger rows copied")
 
 harness.cleanup()
 raise SystemExit(check.report())

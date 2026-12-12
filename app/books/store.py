@@ -19,6 +19,8 @@ translate.
 """
 import json
 import time
+from dataclasses import dataclass, field
+from uuid import UUID
 
 from .. import config, store
 from ..store import (  # noqa: F401  (re-exported for the book engine)
@@ -71,7 +73,7 @@ def _authors_of(payload) -> list[str]:
 
 def record_request(user_key: str, asin: str, title: str,
                    authors: list | tuple = (), cost: int = 1,
-                   allowance: str = "") -> bool:
+                   allowance: str = "", *, direct_book: bool = False) -> bool:
     """Log that this account asked for a book. True when it is a new request.
 
     Idempotent on purpose: a second tap on the same book must not restart the
@@ -86,7 +88,57 @@ def record_request(user_key: str, asin: str, title: str,
     asker's limit, which is recorded free under its own pool.
     """
     return store.record(user_key, MEDIUM, asin, UNIT, title, "", cost, "",
-                        authors=json.dumps(list(authors)), allowance=allowance)
+                        authors=json.dumps(list(authors)), allowance=allowance,
+                        direct_book=direct_book)
+
+
+@dataclass(frozen=True)
+class DirectBookRequest:
+    """A single submission, captured before work that could outlive it."""
+
+    user_key: str
+    asin: str
+    generation: str = field(repr=False)
+
+
+_DIRECT_REQUEST = (
+    "SELECT direct_book_request_id FROM requests "
+    "WHERE user_key=? AND medium='book' AND item_key=? AND unit='book' "
+    "AND fulfilled_at IS NULL AND provisional=0 AND allowance='' "
+    "AND direct_book_request_id<>''")
+
+
+def _valid_generation(value: str) -> bool:
+    if not isinstance(value, str) or len(value) != 32:
+        return False
+    try:
+        generation = UUID(value)
+    except ValueError:
+        return False
+    return generation.version == 4 and generation.hex == value
+
+
+def capture_direct_request(user_key: str, asin: str) -> DirectBookRequest | None:
+    """Only a new authenticated submission records a generation."""
+    with db() as conn:
+        row = conn.execute(_DIRECT_REQUEST, (user_key, asin)).fetchone()
+    if row is None or not _valid_generation(row["direct_book_request_id"]):
+        return None
+    return DirectBookRequest(user_key, asin, row["direct_book_request_id"])
+
+
+def still_direct_request(captured: DirectBookRequest | None) -> bool:
+    """Recheck the earlier capture, even if a replacement has the same time.
+
+    This only answers for the instant of the read. A future write would need
+    the same condition in its own transaction.
+    """
+    if captured is None or not _valid_generation(captured.generation):
+        return False
+    with db() as conn:
+        return conn.execute(
+            _DIRECT_REQUEST + " AND direct_book_request_id=?",
+            (captured.user_key, captured.asin, captured.generation)).fetchone() is not None
 
 
 def _as_request(row) -> dict:

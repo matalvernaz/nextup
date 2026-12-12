@@ -66,7 +66,7 @@ def a_day_passes():
 for asin in ("B01", "B02"):
     book_wants.want(READER, asin, f"Title {asin}", over_limit=True)
 state, message = book_wants.want(READER, "B03", "Title B03",
-                                 metadata={"asin": "B03"}, over_limit=True)
+                                 metadata={"asin": "B03"}, over_limit=True, direct_book=True)
 check.equal(state, held.WAITING_FOR_APPROVAL, "a third book waits")
 check.that("goes through by itself" in message,
            f"and the reader is told it goes through by itself later: {message!r}")
@@ -76,6 +76,7 @@ went = approvals.release_when_room()
 check.equal([w["itemKey"] for w in went], ["B03"], "a day later it goes through")
 check.equal(added[-1], "B03", "handed to Listenarr")
 row = store.get(READER.key, media.BOOK, "B03")
+check.equal(row["direct_book_request_id"], "", "automatic release has no direct receipt")
 check.equal((row["cost"], row["allowance"]), (1, ""),
             "charged to the reader's ordinary allowance")
 check.equal(book_wants.allowance(READER), 1, "one of the day's two")
