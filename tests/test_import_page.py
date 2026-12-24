@@ -235,6 +235,9 @@ check.equal(old_mac.status_code, 303,
             "a file whose lines end in a bare carriage return is accepted")
 check.that(old_mac.headers.get("location", "").startswith("/import/"),
            "and goes on to be looked up")
+# Waited for, as every other upload here is: the lookup runs behind the
+# redirect, and one still going when the test ends crashes it on the way out.
+settle(old_mac.headers.get("location", "/import"), "All looked up")
 
 unclosed = 'Artist,Album\n"Miles Davis,Kind of Blue\n' + "x,y\n" * 40000
 broken = client.post("/import", data={"medium": "music", "unit": "album"},
