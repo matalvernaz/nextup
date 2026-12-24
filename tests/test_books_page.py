@@ -6,6 +6,8 @@ all once, and whose absence cost the Jellyfin playlist a day of being written
 the scheduled pass that means the playlist's freshness never depends on a
 person visiting again.
 """
+import time
+
 import harness
 
 harness.setup(LISTENARR_URL="http://listenarr.invalid:4545",
@@ -175,6 +177,12 @@ restored = client.post("/books/restore", data={"asin": "B0NEW"})
 check.equal(restored.status_code, 303, "and putting it back works")
 
 # --- the scheduled pass, which is why the playlist stays current -------------
+# The undo page above served the stored shelf and started a rebuild behind it.
+# Waited out first, or that rebuild's playlist write can land after the clear
+# below and be counted as the pass's own.
+deadline = time.monotonic() + 5
+while "user-matt" in shelves._refreshing and time.monotonic() < deadline:
+    time.sleep(0.01)
 written.clear()
 jellyfin.all_users = lambda: {"matt": "user-matt"}
 jellyfin.user = lambda name=None: MATT
