@@ -18,7 +18,7 @@ services:
   nextup:
     # Pinned to a minor series rather than `latest`, so a patch release
     # reaches you and a breaking one waits until you change this line.
-    image: ghcr.io/matalvernaz/nextup:0.1
+    image: ghcr.io/matalvernaz/nextup:0.2
     container_name: nextup
     restart: unless-stopped
     ports:
