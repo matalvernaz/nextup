@@ -1153,6 +1153,23 @@ def authenticate(username: str, password: str, device: str,
     return token, _to_user(dto)
 
 
+def awaits_first_setup(base_url: str) -> bool:
+    """Whether the Jellyfin at this address is still on its own first-run page.
+
+    It has no accounts until that is finished, and refuses every sign-in with
+    the same 401 as a wrong password. False when it will not say: this only
+    ever replaces a refusal with a more useful one, so not knowing leaves the
+    ordinary refusal standing.
+    """
+    try:
+        with httpx.Client(base_url=base_url, timeout=_TIMEOUT) as c:
+            info = c.get("/System/Info/Public").raise_for_status().json()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.info("could not ask whether Jellyfin is set up yet (%s)", exc)
+        return False
+    return isinstance(info, dict) and info.get("StartupWizardCompleted") is False
+
+
 #: The item type an audiobook fork files whole books under. Stock Jellyfin has
 #: no such type: its Books libraries hold `Book` items, which are ebooks, and
 #: audiobooks on a stock server live in a music library as albums and tracks.

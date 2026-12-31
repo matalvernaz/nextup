@@ -29,3 +29,20 @@ jobs:
         # importing it, and a value supplied from outside would hide a test
         # file that forgot to call it.
         run: ./run-tests.sh
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Nothing in the test suite reads these files, and a mistake in one is
+      # the first thing a new person meets.
+      - name: The install files parse, alone and together
+        run: |
+          docker compose -f compose.yaml config --quiet
+          MEDIA_DIR=/tmp docker compose -f compose.yaml -f compose.jellyfin.yaml config --quiet
+      - name: Jellyfin is not started without being told where the media is
+        run: |
+          if docker compose -f compose.yaml -f compose.jellyfin.yaml config --quiet; then
+            echo "MEDIA_DIR was missing and nothing said so"
+            exit 1
+          fi

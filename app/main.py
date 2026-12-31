@@ -404,6 +404,7 @@ def get_setup(request: Request, msg: str = ""):
             "message": msg,
             "jellyfin_url": config.JELLYFIN_URL,
             "locked": settings.held_in_environment("JELLYFIN_TOKEN"),
+            "url_locked": settings.held_in_environment("JELLYFIN_URL"),
             "connected": not setup.needs_setup(),
         })
 

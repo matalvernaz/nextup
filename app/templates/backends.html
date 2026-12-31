@@ -30,6 +30,13 @@
 
   {% if backend.note %}<p>{{ backend.note }}</p>{% endif %}
 
+  {% if backend.install_url and not (backend.status and backend.status.configured) %}
+  <p>
+    {{ backend.install_note }}
+    <a href="{{ backend.install_url }}">How to install {{ backend.label }}</a>
+  </p>
+  {% endif %}
+
   <form method="post" action="/backends">
     {% for field in backend.fields %}
     <p>

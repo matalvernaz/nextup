@@ -30,7 +30,8 @@ Open `http://<that machine>:8099` and it will ask you two things:
    key each, with a Test button. Once one answers, its quality profiles are
    listed *from that server*, so there is no number to go and find. Connect
    none of them and Nextup still recommends what to play next from what
-   Jellyfin already holds.
+   Jellyfin already holds. The page links to the install guide of each one you
+   have not connected.
 
 That is the whole of it. Everybody else in the household signs in with their
 own Jellyfin username and password; Nextup has no accounts of its own.
@@ -38,6 +39,32 @@ own Jellyfin username and password; Nextup has no accounts of its own.
 Put HTTPS in front of it before letting it out of your own network. Signing in
 sends a Jellyfin password, and over plain HTTP that crosses the network as
 typed — the page says so when it is not encrypted.
+
+### If you do not have Jellyfin yet
+
+`compose.jellyfin.yaml` adds a Jellyfin server to the same install. Save it as
+`compose.override.yaml`, which Docker Compose reads by itself, and say where
+your media is:
+
+```sh
+curl -O https://raw.githubusercontent.com/matalvernaz/nextup/master/compose.yaml
+curl -o compose.override.yaml https://raw.githubusercontent.com/matalvernaz/nextup/master/compose.jellyfin.yaml
+echo "MEDIA_DIR=/path/to/your/media" >> .env
+docker compose up -d
+```
+
+Open Jellyfin first, at `http://<that machine>:8096`. Make your account and add
+your libraries; your media is under `/media`. Then open Nextup at
+`http://<that machine>:8099` and sign in with that same account. It already
+knows where Jellyfin is.
+
+Jellyfin gets read-only access to your media, so it can play everything and
+delete nothing. The file says which line to change if you want otherwise.
+
+Radarr, Sonarr and the others are not included. Each one needs a download
+client, indexers and folders of its own before it does anything, so installing
+them here would only give you four more things that do not work yet. Nextup is
+useful without them, and you can connect them whenever you are ready.
 
 ### Discover
 

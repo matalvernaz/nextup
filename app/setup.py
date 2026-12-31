@@ -27,6 +27,15 @@ from . import (backends, config, external_books, jellyfin, logs, media,
 
 log = logs.get("setup")
 
+#: Each tool's own install guide, for somebody who does not run it yet. Linked
+#: rather than installed: every one of them needs a download client, indexers
+#: and folders before it does anything, and those guides are kept up to date by
+#: the people who write the tools.
+RADARR_INSTALL_URL = "https://wiki.servarr.com/radarr/installation"
+SONARR_INSTALL_URL = "https://wiki.servarr.com/sonarr/installation"
+LISTENARR_INSTALL_URL = "https://github.com/Listenarrs/Listenarr"
+BUSKARR_INSTALL_URL = "https://github.com/matalvernaz/buskarr#installing"
+
 
 @dataclass(frozen=True, slots=True)
 class Field:
@@ -58,6 +67,10 @@ class BackendForm:
     root_field: str = ""
     root_value: str = ""
     note: str = ""
+    #: Where to get this tool, and anything to know before installing it. The
+    #: page shows both only while the tool is not connected.
+    install_url: str = ""
+    install_note: str = ""
     #: Shown instead of the connected/not-connected sentence, for a form whose
     #: fields are independent of each other. "Not connected" is a true thing to
     #: say about one Radarr and a meaningless one to say about three optional
@@ -74,7 +87,8 @@ def _field(name: str, label: str, secret: bool = False,
                  secret=secret, help=help_text)
 
 
-def _arr_form(key: str, label: str, medium: str, port: int) -> BackendForm:
+def _arr_form(key: str, label: str, medium: str, port: int,
+              install_url: str) -> BackendForm:
     upper = key.upper()
     url = getattr(config, f"{upper}_URL")
     api_key = getattr(config, f"{upper}_API_KEY")
@@ -89,6 +103,7 @@ def _arr_form(key: str, label: str, medium: str, port: int) -> BackendForm:
         roots = tuple(found) if len(found) > 1 else ()
     return BackendForm(
         key=key, name=key, label=label, medium=medium, status=status,
+        install_url=install_url,
         fields=(
             _field(f"{upper}_URL", f"{label} address",
                    help_text=f"For example http://{key}:{port} if it is on the "
@@ -123,6 +138,10 @@ def _listenarr_form() -> BackendForm:
     return BackendForm(
         key="listenarr", name="listenarr", label="Listenarr", medium="book",
         status=status, note=note,
+        install_url=LISTENARR_INSTALL_URL,
+        install_note="Asking for books needs the audiobook fork of Jellyfin "
+                     "as well. On a stock Jellyfin, Listenarr adds nothing "
+                     "here.",
         fields=(_field("LISTENARR_URL", "Listenarr address",
                        help_text="For example http://listenarr:4545."),),
         profiles=profiles,
@@ -135,6 +154,7 @@ def _buskarr_form() -> BackendForm:
     return BackendForm(
         key="buskarr", name="buskarr", label="buskarr", medium="music",
         status=backends.status("music"),
+        install_url=BUSKARR_INSTALL_URL,
         fields=(
             _field("BUSKARR_URL", "buskarr address",
                    help_text="For example http://buskarr:8000."),
@@ -198,8 +218,8 @@ def _recommendation_sources_form() -> BackendForm:
 def forms() -> tuple[BackendForm, ...]:
     """Every backend, in the order somebody is most likely to want them."""
     return (
-        _arr_form("radarr", "Radarr", "movie", 7878),
-        _arr_form("sonarr", "Sonarr", "series", 8989),
+        _arr_form("radarr", "Radarr", "movie", 7878, RADARR_INSTALL_URL),
+        _arr_form("sonarr", "Sonarr", "series", 8989, SONARR_INSTALL_URL),
         _listenarr_form(),
         _buskarr_form(),
         # Last: these change how a shelf is ordered, and the four above decide
@@ -262,6 +282,10 @@ def connect_jellyfin(url: str, username: str, password: str) -> str:
 
     Returns a sentence about what happened, for the page to read out.
     """
+    if settings.held_in_environment("JELLYFIN_URL"):
+        # The address every later call will use, so the one to sign in to.
+        # Trying a typed one instead could keep another server's credential.
+        url = config.JELLYFIN_URL
     url = url.strip().rstrip("/")
     if not url:
         raise jellyfin.TokenRejected("A Jellyfin address is needed.")
@@ -270,8 +294,16 @@ def connect_jellyfin(url: str, username: str, password: str) -> str:
     # enough to leave the service pointed at whatever had been typed, and the
     # next library read carried this service's API key there in a header.
     # Nothing is persisted until an administrator of that Jellyfin has answered.
-    token, user = jellyfin.authenticate(username.strip(), password,
-                                        _device(), base_url=url)
+    try:
+        token, user = jellyfin.authenticate(username.strip(), password,
+                                            _device(), base_url=url)
+    except jellyfin.TokenRejected as exc:
+        if jellyfin.awaits_first_setup(url):
+            raise jellyfin.TokenRejected(
+                "This Jellyfin has not been set up yet, so it has no accounts. "
+                "Open Jellyfin itself in a browser, finish its setup, then "
+                "sign in here with the account you made.") from exc
+        raise
     if not user.is_admin:
         raise jellyfin.TokenRejected(
             f"{user.name} is not a Jellyfin administrator. Setting this up "
