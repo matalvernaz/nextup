@@ -178,9 +178,9 @@ has the shelf on the next load. After that it is instant for an hour, and
 
 ### Versions
 
-That compose file pins `ghcr.io/matalvernaz/nextup:0.1`, so `docker compose
-pull` brings you fixes within the 0.1 series and nothing that would change how
-your deployment behaves. Move the line to `:0.2` when you want the next one.
+That compose file pins `ghcr.io/matalvernaz/nextup:0.2`, so `docker compose
+pull` brings you fixes within the 0.2 series and nothing that would change how
+your deployment behaves. Move the line to `:0.3` when you want the next one.
 `:latest` is whatever master last built, which is the right thing to run only
 if you are following development.
 
