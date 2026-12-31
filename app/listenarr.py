@@ -280,27 +280,19 @@ def _from_audible_product(asin: str) -> dict | None:
     title = (found.get("title") or "").strip()
     if not title:
         return None
-    series, series_memberships = _series_payload(found.get("series"))
-    release = found.get("release_date") or ""
+    # Both providers give minutes. Use the search mapper for the handoff so
+    # the fallback cannot accidentally send seconds for the same book.
     runtime = found.get("runtime_length_min")
-    return {
+    row = {
+        **found,
         "asin": asin,
-        "source": "Audible",
-        "region": found.get("_region") or config.AUDIBLE_REGION,
         "title": title,
-        "subtitle": (found.get("subtitle") or "").strip() or None,
-        "authors": _names(found.get("authors")),
-        "narrators": _names(found.get("narrators")),
         "genres": [],
-        "language": found.get("language"),
+        "releaseDate": found.get("release_date"),
         "publisher": found.get("publisher_name"),
-        "publishedDate": release or None,
-        "publishYear": release[:4] or None,
-        "series": series.get("seriesName"),
-        "seriesNumber": series.get("seriesNumber"),
-        "seriesMemberships": series_memberships,
-        "runtime": runtime * 60 if isinstance(runtime, int) else None,
+        "lengthMinutes": runtime if type(runtime) is int else None,
     }
+    return _to_add_metadata(row, region=found.get("_region"))
 
 
 def metadata_from_search_row(row: dict, region: str | None = None) -> dict:
@@ -512,7 +504,7 @@ def add(asin: str, monitored: bool = True, metadata: dict | None = None) -> AddR
     # GraphicAudio's dramatizations from GraphicAudio itself never wants
     # Audible's copies of them (Matt, 2026-11-22: "I don't get it through
     # audible since their versions are lower quality").
-    from .books import versions
+    from .books import credits, versions
     if versions.refuses(meta):
         title = (meta.get("title") or asin).strip()
         log.info("refusing asin=%s: %r is a GraphicAudio dramatization", asin, title)
@@ -522,6 +514,11 @@ def add(asin: str, monitored: bool = True, metadata: dict | None = None) -> AddR
             "from GraphicAudio, not from Audible. Nothing was added.",
             None)
 
+    return _submit(asin, credits.verified_credit(asin, meta), monitored)
+
+
+def _submit(asin: str, meta: dict, monitored: bool) -> AddResult:
+    """Submit the validated metadata and return the identity sent to Listenarr."""
     body = {
         "metadata": meta,
         "monitored": monitored,

@@ -16,7 +16,7 @@ from tests import harness
 DB_PATH = harness.use("books-series-handoff")
 
 from app import listenarr
-from app.books import audible
+from app.books import audible, credits
 
 failures = []
 
@@ -28,6 +28,7 @@ def check(label, got, want):
 
 search_result = {
     "asin": "B071F6R3FF",
+    "lengthMinutes": 447,
     "title": "Annihilation",
     "series": [
         {"name": "Star Wars: Legends"},
@@ -71,6 +72,7 @@ try:
     audible.product = lambda asin: {
         "title": "Annihilation",
         "_region": "ca",
+        "runtime_length_min": search_result["lengthMinutes"],
         "series": [
             {"title": "Star Wars: Legends"},
             {
@@ -84,6 +86,9 @@ try:
 finally:
     audible.product = saved_product
 
+check("search keeps the duration in minutes", metadata["runtime"], 447)
+check("direct lookup uses the same minutes as search",
+      (direct or {}).get("runtime"), metadata["runtime"])
 check("numbered direct-product series is primary",
       (direct or {}).get("series"), "Star Wars: The Old Republic - Legends")
 check("direct-product memberships survive",
@@ -91,6 +96,29 @@ check("direct-product memberships survive",
 check("direct-product primary flags",
       [row["isPrimary"] for row in (direct or {}).get("seriesMemberships") or []],
       [False, True])
+
+# A repeated pen name cost an otherwise exact result an author conflict.
+asin = search_result["asin"]
+repeated = {**metadata, "authors": ["Penname Penname"]}
+try:
+    check("ordinary credits need no lookup",
+          credits.verified_credit(asin, {**metadata, "authors": ["First Last"]})["authors"],
+          ["First Last"])
+    for label, record in [
+        ("unknown edition", None),
+        ("wrong edition", {"asin": "OTHER", "authors": [{"name": "Penname"}]}),
+        ("different author", {"asin": asin, "authors": [{"name": "Someone Else"}]}),
+        ("real repeated name", {"asin": asin, "authors": [{"name": "Penname Penname"}]}),
+        ("multiple authors", {"asin": asin, "authors": [{"name": "Penname"}, {"name": "Other"}]}),
+    ]:
+        audible.product = lambda key: record
+        check(label, credits.verified_credit(asin, repeated), repeated)
+    audible.product = lambda key: {"asin": key, "authors": [{"name": "Penname"}]}
+    check("confirmed single credit retains the rest of the edition",
+          credits.verified_credit(asin, repeated), {**metadata, "authors": ["Penname"]})
+    check("search row is unchanged", repeated["authors"], ["Penname Penname"])
+finally:
+    audible.product = saved_product
 
 if failures:
     print("FAIL")
