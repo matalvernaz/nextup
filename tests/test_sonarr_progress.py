@@ -6,7 +6,7 @@ harness.setup(
     SONARR_QUALITY_PROFILE_ID="4",
 )
 
-from app import sonarr  # noqa: E402
+from app import episode_totals, sonarr  # noqa: E402
 
 check = harness.Check("sonarr progress")
 
@@ -43,7 +43,12 @@ class Client:
                 },
                 {
                     "id": 90,
-                    "statistics": {"episodeCount": 24},
+                    "statistics": {"episodeCount": 118},
+                    "seasons": [
+                        {"seasonNumber": 0, "statistics": {
+                            "episodeCount": 1, "totalEpisodeCount": 18}},
+                        {"seasonNumber": 1, "statistics": {"episodeCount": 117}},
+                    ],
                 },
             ])
         return Response(self.queue)
@@ -70,8 +75,8 @@ progress = sonarr.acquisition_progress({"89", "90"})
 
 check.equal(progress, {
     "89": sonarr.AcquisitionProgress(153, 2),
-    "90": sonarr.AcquisitionProgress(24, 1),
-}, "series statistics and distinct queued episodes are retained")
+    "90": sonarr.AcquisitionProgress(117, 1),
+}, "only regular episodes count toward series progress")
 check.equal(client.requests, [
     ("/series", None),
     ("/queue/details", None),
@@ -85,10 +90,24 @@ progress = sonarr.acquisition_progress({"89"})
 check.equal(progress, {"89": sonarr.AcquisitionProgress(153, None)},
             "unknown queue detail does not erase the known episode total")
 
-check.equal(sonarr._count(True), None,
+check.equal(episode_totals.count(True), None,
             "a JSON boolean is not accepted as an episode count")
-check.equal(sonarr._count(-1), None,
+check.equal(episode_totals.count(-1), None,
             "a negative count is rejected")
+
+show = {
+    "statistics": {"episodeCount": 8, "episodeFileCount": 8},
+    "seasons": [
+        {"seasonNumber": 0, "statistics": {"episodeCount": 1, "episodeFileCount": 1}},
+        {"seasonNumber": 1, "statistics": {"episodeCount": 8, "episodeFileCount": 7}},
+    ],
+}
+check.equal(episode_totals.regular(show), 8, "total already excludes specials")
+check.equal(episode_totals.regular(show, "episodeFileCount"), 7,
+            "a special cannot replace a missing regular episode")
+show["seasons"][1]["statistics"] = {}
+check.equal(episode_totals.regular(show), 8, "incomplete season breakdown")
+check.equal(episode_totals.regular({"seasons": []}), None, "unknown total stays unknown")
 
 harness.cleanup()
 raise SystemExit(check.report())

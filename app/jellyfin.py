@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import config, logs
+from .episode_totals import SPECIALS_SEASON
 
 log = logs.get("jellyfin")
 
@@ -406,14 +407,6 @@ def owned_index() -> Owned:
                  frozenset(series_tmdb), item_ids)
 
 
-#: The season number Jellyfin files specials under. Excluded from the count,
-#: because the number it is compared against is Sonarr's
-#: `statistics.episodeCount`, which does not include them -- so a series with
-#: specials in the library reached the total while real episodes were still
-#: missing. Six series on the deployment this was found on hold specials, one
-#: of them thirty-three of them.
-SPECIALS_SEASON = 0
-
 #: The most episodes one file is believed to hold. Two is a double-length
 #: finale and three is a cartoon's three shorts; those are the only lengths in
 #: the library this was measured on (105 such files across 10 of 89 series). A
@@ -438,13 +431,11 @@ _shared_files_guard = threading.Lock()
 def episode_count(item_id: str) -> int | None:
     """Aired-season episodes of one series in the library, or None if unknown.
 
-    Specials are left out on purpose, and that is half the subtlety here. This
-    number is only ever compared with Sonarr's aired total, which counts no
-    specials at all -- so counting them made a request for a series with a
-    special in the library close before the episodes somebody asked for had
-    arrived.
+    Leave out specials on both sides. Sonarr can include specials in its
+    totals when they are on disk, and Jellyfin may have different specials.
+    Neither should stand in for a missing regular episode.
 
-    The other half is a file that holds more than one episode. Jellyfin lists
+    One file can hold more than one episode. Jellyfin lists
     it as one item running from `IndexNumber` to `IndexNumberEnd`, and Sonarr
     counts every episode in it. Counting items made a series fall short of a
     total it had reached: Friends, all 236 episodes here in 234 files, waited

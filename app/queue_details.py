@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 import httpx
 
-from . import arr, logs, phases, radarr, sonarr
+from . import arr, episode_totals, logs, phases, radarr, sonarr
 
 log = logs.get("queue_details")
 
@@ -383,9 +383,8 @@ def _assess_series(shows: list, entries: list[_Entry], unmoved: dict[str, float]
             assessed[key] = phases.assessed(
                 phase, _series_sentence(phase, count, entry.delayed), entry.download)
             continue
-        statistics = show.get("statistics")
-        statistics = statistics if isinstance(statistics, dict) else {}
-        have, aired = statistics.get("episodeFileCount"), statistics.get("episodeCount")
+        have = episode_totals.regular(show, "episodeFileCount")
+        aired = episode_totals.regular(show)
         if not isinstance(have, int) or not isinstance(aired, int):
             continue
         if aired > 0 and have >= aired:

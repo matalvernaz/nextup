@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import httpx
 
-from . import arr, artwork, config, logs, seasons
+from . import arr, artwork, config, episode_totals, logs, seasons
 
 log = logs.get("sonarr")
 
@@ -386,8 +386,7 @@ def acquisition_progress(
             if not isinstance(rows, list):
                 return {}
             totals = {
-                str(row["id"]): _count(
-                    (row.get("statistics") or {}).get("episodeCount"))
+                str(row["id"]): episode_totals.regular(row)
                 for row in rows
                 if isinstance(row, dict)
                 and str(row.get("id") or "") in wanted
@@ -430,10 +429,6 @@ def _queued_counts(
         if backend_id in episode_ids and episode_id is not None:
             episode_ids[backend_id].add(episode_id)
     return {backend_id: len(ids) for backend_id, ids in episode_ids.items()}
-
-
-def _count(value) -> int | None:
-    return value if type(value) is int and value >= 0 else None
 
 
 def arrived(item_keys: set[str], owned: frozenset[str],
