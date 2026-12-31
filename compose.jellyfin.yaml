@@ -1,0 +1,52 @@
+# Adds a Jellyfin server to compose.yaml, for a machine that has neither yet.
+# Already running Jellyfin? You do not want this file: compose.yaml is enough.
+#
+# Save it beside compose.yaml under the name compose.override.yaml. Docker
+# Compose reads a file of that name by itself, so every command stays the
+# ordinary one, with nothing extra to remember:
+#
+#   echo "MEDIA_DIR=/path/to/your/media" >> .env
+#   docker compose up -d
+#
+# Then, in this order:
+#
+#   1. http://<this machine>:8096 -- Jellyfin's own setup. Make your account and
+#      add your libraries. Your media is under /media.
+#   2. http://<this machine>:8099 -- Nextup. Sign in with that same account.
+services:
+  jellyfin:
+    # A major series, like Nextup's own line: fixes arrive with a pull, and the
+    # next major version waits until you change this.
+    image: jellyfin/jellyfin:12
+    restart: unless-stopped
+    ports:
+      - "${JELLYFIN_PORT:-8096}:8096"
+    environment:
+      TZ: "${TZ:-UTC}"
+    volumes:
+      # Accounts, libraries and what everybody has watched. Losing this volume
+      # loses all of that, so it is the one to back up.
+      - jellyfin-config:/config
+      - jellyfin-cache:/cache
+      - type: bind
+        source: "${MEDIA_DIR:?Set MEDIA_DIR in .env to the folder your films and shows are in}"
+        target: /media
+        # Jellyfin only has to read your files to play them. Change this to
+        # false if you want to delete things from inside Jellyfin.
+        read_only: true
+        bind:
+          # Without this Docker answers a mistyped path by creating it, and
+          # Jellyfin starts with an empty library and no error anywhere.
+          create_host_path: false
+    # Playback that has to be converted uses the processor as it stands. For a
+    # graphics chip, see
+    # https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/
+
+  nextup:
+    environment:
+      # The service above, by name. Said here so that nobody has to type it.
+      JELLYFIN_URL: "http://jellyfin:8096"
+
+volumes:
+  jellyfin-config:
+  jellyfin-cache:

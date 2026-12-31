@@ -67,7 +67,7 @@ per-user ranking and reading lists would still belong here.
 
 The homelab cutover on 2026-09-05 merged Nextread into Nextup. There is one
 running service and one database for these features. The old Nextread and
-Companion repositories describe historical deployments.
+Companion repositories have been deleted.
 
 `/nextread/api/v1` is still an active interface inside Nextup. Current EchoFin
 uses it for book shelves, summaries and dismissals; protocol 2 in the unified
