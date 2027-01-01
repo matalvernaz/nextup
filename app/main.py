@@ -24,8 +24,8 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import (api, approvals, arr, artwork, backends, compat_nextread,
-               config, held, imports, jellyfin, listenarr, logs, media,
+from . import (api, approvals, arr, artwork, backends, blocked_imports,
+               compat_nextread, config, held, imports, jellyfin, listenarr, logs, media,
                notices, playlists, podcasts, queue_details, recommendations,
                research, seasons, selfcheck, sessions, settings, setup, store,
                throttle, wants)
@@ -54,6 +54,7 @@ async def lifespan(_: FastAPI):
     book_follow.watch()
     notices.watch()
     research.watch()
+    blocked_imports.watch()
     book_acquisition.warm()
     yield
 

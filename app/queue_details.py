@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 import httpx
 
-from . import arr, episode_totals, logs, phases, radarr, sonarr
+from . import arr, blocked_imports, episode_totals, logs, phases, radarr, sonarr
 
 log = logs.get("queue_details")
 
@@ -204,9 +204,13 @@ def _snapshot(medium: str, tool: arr.Arr) -> dict[str, phases.Assessment]:
     if not isinstance(queue, list) or not isinstance(library, list):
         raise ValueError("unreadable queue snapshot")
     owner_field = "movieId" if medium == radarr.MEDIUM else "seriesId"
+    # A download refused only for how its release was named is finished here
+    # rather than left for a person, and is being added until that is over.
+    importing = blocked_imports.look(medium, tool, queue)
     entries = []
     for item in queue:
-        entry = _entry(medium, item, owner_field) if isinstance(item, dict) else None
+        entry = (_entry(medium, item, owner_field, importing)
+                 if isinstance(item, dict) else None)
         if entry is not None:
             entries.append(entry)
     # Only a copy still coming down can stand still. A delayed one has not
@@ -222,20 +226,19 @@ def _snapshot(medium: str, tool: arr.Arr) -> dict[str, phases.Assessment]:
     return _assess_series(library, entries, unmoved, now)
 
 
-def _entry(medium: str, item: dict, owner_field: str) -> _Entry | None:
+def _entry(medium: str, item: dict, owner_field: str,
+           importing: set[str]) -> _Entry | None:
     state = str(item.get("trackedDownloadState") or "").lower()
     status = str(item.get("status") or "").lower()
-    health = str(item.get("trackedDownloadStatus") or "").lower()
     if state in ("imported", "ignored"):
         # Done with, or set aside by hand: the film's or series' own files say
         # the rest.
         return None
     if state in ("failed", "failedpending") or status == "failed":
         phase = phases.FAILED
-    elif state == "importblocked" or (state == "importpending"
-                                      and health in ("warning", "error")):
-        # Older versions of both tools said blocked this second way.
-        phase = phases.IMPORT_BLOCKED
+    elif blocked_imports.refused(item):
+        phase = (phases.IMPORTING if item.get("downloadId") in importing
+                 else phases.IMPORT_BLOCKED)
     elif state in ("importpending", "importing") or status == "completed":
         phase = phases.IMPORTING
     else:

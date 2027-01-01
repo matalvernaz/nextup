@@ -498,6 +498,14 @@ RESEARCH_PASS_SECONDS = _int("RESEARCH_PASS_SECONDS", 3600)
 # wait for the next pass, so a backlog reaches the indexers a few at a time.
 RESEARCH_PER_PASS = _int("RESEARCH_PER_PASS", 5)
 
+# How often Radarr's and Sonarr's queues are looked at for a finished download
+# they refused to add to the library only because its release was named
+# slightly differently from the title, a leading "The" being the usual one, so
+# that the tool can be asked to import it after all without anybody having to
+# (`blocked_imports`). One small read of each queue a pass. 0 leaves every
+# refused download for a person, as the tools do by themselves.
+BLOCKED_IMPORT_PASS_SECONDS = _int("BLOCKED_IMPORT_PASS_SECONDS", 300)
+
 # How often asks waiting for a keyholder are checked against their asker's
 # allowance. One that fits goes through by itself, charged like any ask, so a
 # keyholder who never gets to it costs the asker a day at most.

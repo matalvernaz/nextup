@@ -20,12 +20,11 @@ The list says when the next search is (`next_search`), after what the tool says.
 """
 import math
 import sqlite3
-import threading
 import time
 
 import httpx
 
-from . import config, logs, phases, queue_details, radarr, sonarr, store
+from . import config, logs, passes, phases, queue_details, radarr, sonarr, store
 
 log = logs.get("research")
 
@@ -161,16 +160,8 @@ def watch() -> None:
     if not config.RESEARCH_PASS_SECONDS:
         log.info("search again: off")
         return
-    threading.Thread(target=_loop, name="research", daemon=True).start()
+    # Through a lambda, so a pass is whatever `run_pass` is when it is made.
+    passes.every(passes.Pass(lambda: run_pass(), config.RESEARCH_PASS_SECONDS,
+                             "research", "search again", log))
     log.info("search again: looked at every %d s, %d a pass at most",
              config.RESEARCH_PASS_SECONDS, config.RESEARCH_PER_PASS)
-
-
-def _loop() -> None:
-    while True:
-        time.sleep(config.RESEARCH_PASS_SECONDS)
-        try:
-            run_pass()
-        except Exception as exc:  # noqa: BLE001 - the thread must not die, or
-            # waiting requests silently stop being searched for again.
-            log.warning("search again pass failed: %s", exc)
