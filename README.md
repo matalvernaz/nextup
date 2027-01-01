@@ -268,6 +268,17 @@ arriving.
   only watch for new releases, so a copy they missed the first time stayed
   missed. Its `detail` says when the next search is. Not for the rows of an
   imported list.
+- **Finishes an import** Radarr or Sonarr refused only because a release was
+  named slightly differently from the title, "The Wonders of the World" for
+  "Wonders of the World". They find a release by id, then refuse to import
+  one whose name does not match and wait for a person. Where that is the
+  tool's only complaint, the name differs by no more than a leading article,
+  case and punctuation, and a year on it is the title's, the tool is asked
+  to go through the download again as the title it was grabbed for. That is
+  its own automatic import, so it still turns away a sample, a file that is
+  no upgrade or an episode nobody grabbed; anything it will not take is left
+  as it was. Each queue is looked at every five minutes
+  (`BLOCKED_IMPORT_PASS_SECONDS`; 0 turns it off).
 - **Cancels** a request, calling the acquisition off — unless somebody else in
   the household is still waiting for the same thing.
 
